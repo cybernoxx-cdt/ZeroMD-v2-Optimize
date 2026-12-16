@@ -1,0 +1,39 @@
+{
+  "name": "zero-md",
+  "version": "1.0.0",
+  "description": "Zero MD - WhatsApp bot with VoIP, media tools, and validated media handling.",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node multi-session.js",
+    "syntax-check": "find . -path './node_modules' -prune -o -type f -name '*.js' -print0 | xargs -0 -n1 node --check",
+    "security-check": "node scripts/security-check.mjs",
+    "test": "node --test",
+    "lint": "eslint ."
+  },
+  "keywords": [
+    "whatsapp",
+    "whatsapp-bot",
+    "voip",
+    "baileys",
+    "call-bot",
+    "nodejs"
+  ],
+  "author": "Shavendra Dampriya",
+  "license": "MIT",
+  "engines": {
+    "node": "22.x"
+  },
+  "dependencies": {
+    "@dnuzi/baileys": "0.1.8",
+    "express": "^4.19.2",
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
+    "megajs": "^1.3.0",
+    "mongoose": "^8.0.0",
+    "sharp": "^0.35.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0"
+  }
+}

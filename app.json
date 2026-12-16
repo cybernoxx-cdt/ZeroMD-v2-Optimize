@@ -1,0 +1,166 @@
+{
+  "name": "Zero MD",
+  "description": "WhatsApp bot service. Configure private credentials as Heroku Config Vars.",
+  "stack": "heroku-24",
+  "env": {
+    "BOT_NUMBER": {
+      "description": "WhatsApp account phone number in international digits-only format.",
+      "required": true
+    },
+    "MONGODB_URI": {
+      "description": "MongoDB connection URI used for persistent session storage.",
+      "required": true
+    },
+    "SESSION_ID": {
+      "description": "Valid WhatsApp session export. Required for first connection unless a usable session already exists in MongoDB.",
+      "required": false
+    },
+    "SESSION_KEY": {
+      "description": "Stable session namespace/key. Keep unchanged after deployment.",
+      "required": false,
+      "value": "god-voip-md"
+    },
+    "SESSION_ENCRYPTION_KEY": {
+      "description": "Optional base64-encoded 32-byte key for encrypting session data in MongoDB. If already using encrypted sessions, supply the exact same key.",
+      "required": false
+    },
+    "MAX_SESSIONS": {
+      "description": "Maximum session workers. Start with 1 on a single Heroku dyno; increase only after checking memory.",
+      "required": false,
+      "value": "1"
+    },
+    "OWNER_NUMBER": {
+      "description": "Optional owner phone number in international digits-only format.",
+      "required": false
+    },
+    "OWNER_NUMBERS": {
+      "description": "Optional comma-separated owner phone numbers.",
+      "required": false
+    },
+    "PREFIX": {
+      "description": "Bot command prefix.",
+      "required": false,
+      "value": "."
+    },
+    "SESSION_ID_1": {
+      "description": "Optional second WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_2": {
+      "description": "Optional third WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_3": {
+      "description": "Optional fourth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_4": {
+      "description": "Optional fifth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_5": {
+      "description": "Optional sixth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_6": {
+      "description": "Optional seventh WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_7": {
+      "description": "Optional eighth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_8": {
+      "description": "Optional ninth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_9": {
+      "description": "Optional tenth WhatsApp session export.",
+      "required": false
+    },
+    "SESSION_ID_10": {
+      "description": "Optional eleventh WhatsApp session export.",
+      "required": false
+    },
+    "BOT_NUMBER_2": {
+      "description": "Phone number for the second configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_3": {
+      "description": "Phone number for the third configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_4": {
+      "description": "Phone number for the fourth configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_5": {
+      "description": "Phone number for the fifth configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_6": {
+      "description": "Phone number for the sixth configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_7": {
+      "description": "Phone number for the seventh configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_8": {
+      "description": "Phone number for the eighth configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_9": {
+      "description": "Phone number for the ninth configured session.",
+      "required": false
+    },
+    "BOT_NUMBER_10": {
+      "description": "Phone number for the tenth configured session.",
+      "required": false
+    },
+    "MOCHI_API_KEY": {
+      "description": "Optional Mochi API key.",
+      "required": false
+    },
+    "DNUZ_API_KEY": {
+      "description": "Optional DNUZ API key.",
+      "required": false
+    },
+    "CINESUBZ_API_KEY": {
+      "description": "Optional CineSubz API key.",
+      "required": false
+    },
+    "SASA_DEV_API_KEY": {
+      "description": "Optional Sasa.dev API key.",
+      "required": false
+    },
+    "SHAGGY_API_KEY": {
+      "description": "Optional Shaggy API key.",
+      "required": false
+    },
+    "WHITE_SHADOW_API_TOKEN": {
+      "description": "Optional White Shadow API token.",
+      "required": false
+    },
+    "DEEPSEEK_API_TOKEN": {
+      "description": "Optional DeepSeek API token.",
+      "required": false
+    },
+    "FF_API_TOKEN": {
+      "description": "Optional FF API token.",
+      "required": false
+    },
+    "DNUZ_API_BASE": {
+      "description": "Optional DNUZ API base URL override.",
+      "required": false
+    },
+    "DEFAULT_AUDIO_URL": {
+      "description": "Optional default audio URL for supported call features.",
+      "required": false
+    },
+    "DEFAULT_VIDEO_URL": {
+      "description": "Optional default video URL for supported call features.",
+      "required": false
+    }
+  }
+}
