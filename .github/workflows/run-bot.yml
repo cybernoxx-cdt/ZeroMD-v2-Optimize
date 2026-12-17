@@ -1,1 +1,169 @@
+name: GOD VOIP MD
+# Manual restart marker: 2026-12-03
 
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  # Start a replacement runner every five hours. GitHub-hosted runners have
+  # a hard job lifetime limit; the watchdog workflow recovers timed-out runs.
+  schedule:
+    - cron: "0 */5 * * *"
+
+# Prevent two runners from using the same WhatsApp session simultaneously.
+concurrency:
+  group: whatsapp-bot-main
+  cancel-in-progress: true  # replace the previous bot runner on every new push
+
+permissions:
+  contents: read
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: 'npm'
+
+      - name: Install dependencies (retry transient registry failures)
+        run: |
+          for attempt in 1 2 3; do
+            if npm ci --no-audit --no-fund; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::npm ci failed after 3 attempts"
+              exit 1
+            fi
+            delay=$((attempt * 15))
+            echo "npm ci failed; retrying in ${delay}s..."
+            sleep "$delay"
+          done
+
+      - name: Validate source syntax
+        run: |
+          set -e
+          find . -path ./node_modules -prune -o -type f -name '*.js' -print0 | xargs -0 -n1 node --check
+          echo "✅ JavaScript syntax check passed"
+
+      - name: Validate required configuration
+        env:
+          BOT_NUMBER: ${{ secrets.BOT_NUMBER }}
+          OWNER_NUMBER: ${{ secrets.OWNER_NUMBER }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          SESSION_ID: ${{ secrets.SESSION_ID }}
+          SESSION_ID_1: ${{ secrets.SESSION_ID_1 }}
+          MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY }}
+          DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY }}
+          CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
+          SASA_DEV_API_KEY: ${{ secrets.SASA_DEV_API_KEY }}
+          SHAGGY_API_KEY: ${{ secrets.SHAGGY_API_KEY }}
+          WHITE_SHADOW_API_TOKEN: ${{ secrets.WHITE_SHADOW_API_TOKEN }}
+          DEEPSEEK_API_TOKEN: ${{ secrets.DEEPSEEK_API_TOKEN }}
+          FF_API_TOKEN: ${{ secrets.FF_API_TOKEN }}
+        run: |
+          if [ -z "$BOT_NUMBER" ] && [ -z "$OWNER_NUMBER" ]; then
+            echo "::error::Missing BOT_NUMBER or OWNER_NUMBER GitHub Secret."
+            exit 1
+          fi
+          if [ -z "$MONGODB_URI" ]; then
+            echo "::error::Missing MONGODB_URI GitHub Secret."
+            exit 1
+          fi
+          if [ -z "$SESSION_ID" ] && [ -z "$SESSION_ID_1" ]; then
+            echo "::warning::No SESSION_ID or SESSION_ID_1 secret found. Add at least one valid session."
+          fi
+          if [ -z "$MOCHI_API_KEY" ] && [ -z "$DNUZ_API_KEY" ]; then
+            echo "::warning::MOCHI_API_KEY / DNUZ_API_KEY is not set — legacy .cz plugin will be unavailable."
+          fi
+          if [ -z "$CINESUBZ_API_KEY" ]; then
+            echo "::warning::CINESUBZ_API_KEY is not set — .cz2 plugin will be unavailable until the GitHub Secret is added."
+          fi
+          if [ -z "$SASA_DEV_API_KEY" ]; then
+            echo "::warning::SASA_DEV_API_KEY is not set — .xnxx will be unavailable until the GitHub Secret is added."
+          fi
+          if [ -z "$SHAGGY_API_KEY" ]; then
+            echo "::warning::SHAGGY_API_KEY is not set — .yt search/download will be unavailable until the GitHub Secret is added."
+          fi
+          echo "✅ Configuration validated"
+
+      - name: Start bot
+        env:
+          BOT_NUMBER: ${{ secrets.BOT_NUMBER }}
+          OWNER_NUMBER: ${{ secrets.OWNER_NUMBER }}
+          SESSION_ID: ${{ secrets.SESSION_ID }}
+          SESSION_ID_1: ${{ secrets.SESSION_ID_1 }}
+          SESSION_ID_2: ${{ secrets.SESSION_ID_2 }}
+          SESSION_ID_3: ${{ secrets.SESSION_ID_3 }}
+          SESSION_ID_4: ${{ secrets.SESSION_ID_4 }}
+          SESSION_ID_5: ${{ secrets.SESSION_ID_5 }}
+          SESSION_ID_6: ${{ secrets.SESSION_ID_6 }}
+          SESSION_ID_7: ${{ secrets.SESSION_ID_7 }}
+          SESSION_ID_8: ${{ secrets.SESSION_ID_8 }}
+          SESSION_ID_9: ${{ secrets.SESSION_ID_9 }}
+          SESSION_ID_10: ${{ secrets.SESSION_ID_10 }}
+          BOT_NUMBER_2: ${{ secrets.BOT_NUMBER_2 }}
+          BOT_NUMBER_3: ${{ secrets.BOT_NUMBER_3 }}
+          BOT_NUMBER_4: ${{ secrets.BOT_NUMBER_4 }}
+          BOT_NUMBER_5: ${{ secrets.BOT_NUMBER_5 }}
+          BOT_NUMBER_6: ${{ secrets.BOT_NUMBER_6 }}
+          BOT_NUMBER_7: ${{ secrets.BOT_NUMBER_7 }}
+          BOT_NUMBER_8: ${{ secrets.BOT_NUMBER_8 }}
+          BOT_NUMBER_9: ${{ secrets.BOT_NUMBER_9 }}
+          BOT_NUMBER_10: ${{ secrets.BOT_NUMBER_10 }}
+          SESSION_KEY: ${{ secrets.SESSION_KEY }}
+          SESSION_ENCRYPTION_KEY: ${{ secrets.SESSION_ENCRYPTION_KEY }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          MEGA_EMAIL: ${{ secrets.MEGA_EMAIL }}
+          MEGA_PASSWORD: ${{ secrets.MEGA_PASSWORD }}
+          PAIR_CLEANUP_SECRET: ${{ secrets.PAIR_CLEANUP_SECRET }}
+          # Pass both names for compatibility with older plugins.
+          MOCHI_API_KEY: ${{ secrets.MOCHI_API_KEY || secrets.DNUZ_API_KEY }}
+          DNUZ_API_KEY: ${{ secrets.DNUZ_API_KEY || secrets.MOCHI_API_KEY }}
+          CINESUBZ_API_KEY: ${{ secrets.CINESUBZ_API_KEY }}
+          SASA_DEV_API_KEY: ${{ secrets.SASA_DEV_API_KEY }}
+          SHAGGY_API_KEY: ${{ secrets.SHAGGY_API_KEY }}
+          WHITE_SHADOW_API_TOKEN: ${{ secrets.WHITE_SHADOW_API_TOKEN }}
+          DEEPSEEK_API_TOKEN: ${{ secrets.DEEPSEEK_API_TOKEN }}
+          FF_API_TOKEN: ${{ secrets.FF_API_TOKEN }}
+          DNUZ_API_BASE: ${{ secrets.DNUZ_API_BASE }}
+          DEFAULT_AUDIO_URL: ${{ secrets.DEFAULT_AUDIO_URL }}
+          DEFAULT_VIDEO_URL: ${{ secrets.DEFAULT_VIDEO_URL }}
+          PREFIX: ${{ secrets.PREFIX }}
+          GITHUB_ACTIONS: "true"
+        run: |
+          echo "GOD VOIP MD starting with workflow-level crash recovery"
+
+          # Full runner restart: this workflow replaces any older runner for this session group.
+          # Restart the Node.js bot whenever it exits unexpectedly.
+          # GitHub Actions still enforces the job's 350-minute maximum runtime.
+          delay=5
+          max_delay=60
+
+          while true; do
+            echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Starting GOD VOIP MD..."
+            set +e
+            node multi-session.js
+            exit_code=$?
+            set -e
+
+            if [ "$exit_code" -eq 78 ]; then
+              echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] ⛔ Authentication/stream conflict is terminal. Automatic restart is disabled to prevent repeated WhatsApp socket conflicts."
+              exit 0
+            fi
+
+            echo "[$(date -u '+%Y-%m-%d %H:%M:%S UTC')] Bot process exited (code: ${exit_code}). Restarting in ${delay}s..."
+            sleep "$delay"
+
+            delay=$((delay * 2))
+            if [ "$delay" -gt "$max_delay" ]; then
+              delay="$max_delay"
+            fi
+          done
