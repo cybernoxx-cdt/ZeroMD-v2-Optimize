@@ -87,29 +87,81 @@ async function prepareVideo(buffer, secondsHint) {
         const seconds = durMatch
             ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
             : Number(secondsHint || 0) || STATUS_VIDEO_MAX_SECONDS;
-        // Audio presence: the encode must NOT set up an audio filter chain
-        // for a video with no audio stream — the auto resampler then has
-        // no input and the encode dies with "Error reinitializing
-        // filters!" (af#0:1, -22). With audio, use an explicit aresample
-        // with async=1 so timestamp gaps in phone videos are padded /
-        // dropped instead of failing the filter graph, and first_pts=0
-        // so a start-time offset does not break it.
-        const hasAudio = /Stream #\d+:\d+.*Audio:/.test(probe.err);
-        const audioArgs = hasAudio
-            ? ['-c:a', 'aac', '-b:a', '160k', '-af', 'aresample=44100:async=1:first_pts=0']
-            : ['-an'];
+        // Audio: parse the stream line for presence, channel count and
+        // sample rate. Some phone-downloaded videos carry a non-standard
+        // channel layout (e.g. '2 channels (LFE+LFE2)' — two sub-bass
+        // channels, no front speaker). libswresample's sane_layout()
+        // rejects such layouts, so ANY rematrixing filter (aresample,
+        // pan, aformat, -ac 2) fails with "Input channel layout ... is
+        // not supported" / "Error reinitializing filters!".
+        // Fix: relabel the audio to a STANDARD layout of the same
+        // channel count BEFORE decoding, with the -channel_layout input
+        // option (placed before -i). The decoder then hands the filter
+        // clean stereo/mono/5.1, and SWR never sees the insane layout.
+        // The layout MUST match the channel count, or ffmpeg refuses
+        // the input ("Specified channel layout 'stereo' has 2 channels,
+        // but input has 1 channels").
+        // NOTE: a pure index pan (pan=stereo|c0=c0|c1=c1) does NOT fix
+        // this on this ffmpeg build — the pan filter itself fails with
+        // the same SWR error ("Failed to configure input pad on
+        // Parsed_pan_0"), verified live. The input override is the fix.
+        const audioLine = (probe.err.match(/Stream #\d+:\d+.*Audio:[^\n]*/) || [])[0] || '';
+        const hasAudio = audioLine.length > 0;
+        let channels = 2, sampleRate = 44100;
+        if (hasAudio) {
+            const chMatch = audioLine.match(/(\d+)\s*channels/);
+            if (chMatch) channels = Number(chMatch[1]);
+            else if (/stereo/.test(audioLine)) channels = 2;
+            else if (/mono/.test(audioLine)) channels = 1;
+            else if (/5\.1/.test(audioLine)) channels = 6;
+            else if (/7\.1/.test(audioLine)) channels = 8;
+            else if (/5\.0/.test(audioLine)) channels = 5;
+            else if (/quad/.test(audioLine)) channels = 4;
+            const srMatch = audioLine.match(/(\d+)\s*Hz/);
+            if (srMatch) sampleRate = Number(srMatch[1]);
+        }
+        const stdLayout = { 1: 'mono', 2: 'stereo', 3: '2.1', 4: 'quad', 5: '5.0', 6: '5.1', 7: '6.1', 8: '7.1' }[channels] || 'stereo';
+        // Audio filter by channel count (after the layout override the
+        // stream is already a standard layout): mono is upmixed to
+        // stereo with a pure index pan; stereo/surround is resampled
+        // and downmixed to stereo with ochl=stereo.
+        const audioFilter = !hasAudio ? null
+            : channels === 1 ? 'pan=stereo|c0=c0|c1=c0,aresample=44100:ochl=stereo:async=1:first_pts=0'
+            : 'aresample=44100:ochl=stereo:async=1:first_pts=0';
         const parts = [];
         for (let start = 0, i = 1; start < seconds; start += STATUS_VIDEO_MAX_SECONDS, i++) {
             const output = path.join(dir, 'part' + i + '.mp4');
             const thumbPath = path.join(dir, 'thumb' + i + '.jpg');
             const partSeconds = Math.min(STATUS_VIDEO_MAX_SECONDS, seconds - start);
-            const enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
+            const inputArgs = hasAudio ? ['-channel_layout:a:0', stdLayout] : [];
+            const audioArgs = hasAudio
+                ? ['-c:a', 'aac', '-b:a', '160k', '-af', audioFilter]
+                : ['-an'];
+            let enc = await run(['-y', '-v', 'error', ...inputArgs, '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
                 '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
                 '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
                 ...audioArgs, '-movflags', '+faststart', output]);
             if (enc.code !== 0) {
-                console.error('[UPSTATUS] ffmpeg encode failed (hasAudio=' + hasAudio + '):', enc.err);
-                throw new Error('Status video encode failed: ' + enc.err.slice(-400));
+                console.error('[UPSTATUS] primary encode failed (channels=' + channels + ', layout=' + stdLayout + '):', enc.err);
+                // Fallback: the decoder may not respect the layout
+                // override (decoder-dependent). Extract the audio as raw
+                // PCM — raw samples carry NO layout metadata — then
+                // encode the video with that layout-free audio.
+                const pcmPath = path.join(dir, 'part' + i + '-audio.pcm');
+                const ext = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
+                    '-map', '0:a', '-c:a', 'pcm_s16le', '-f', 's16le', pcmPath]);
+                if (ext.code === 0) {
+                    enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input,
+                        '-f', 's16le', '-ar', String(sampleRate), '-ac', String(channels), '-i', pcmPath,
+                        '-map', '0:v', '-map', '1:a', '-t', String(STATUS_VIDEO_MAX_SECONDS),
+                        '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                        '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+                        '-c:a', 'aac', '-b:a', '160k', '-af', audioFilter, '-movflags', '+faststart', output]);
+                }
+                if (enc.code !== 0) {
+                    console.error('[UPSTATUS] ffmpeg encode failed (fallback also failed):', enc.err);
+                    throw new Error('Status video encode failed: ' + enc.err.slice(-400));
+                }
             }
             await run(['-y', '-v', 'error', '-ss', String(start + Math.min(1, partSeconds / 2)), '-i', input,
                 '-frames:v', '1', '-vf', 'scale=270:-2', '-q:v', '5', thumbPath]);
