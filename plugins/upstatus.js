@@ -87,6 +87,17 @@ async function prepareVideo(buffer, secondsHint) {
         const seconds = durMatch
             ? Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3])
             : Number(secondsHint || 0) || STATUS_VIDEO_MAX_SECONDS;
+        // Audio presence: the encode must NOT set up an audio filter chain
+        // for a video with no audio stream — the auto resampler then has
+        // no input and the encode dies with "Error reinitializing
+        // filters!" (af#0:1, -22). With audio, use an explicit aresample
+        // with async=1 so timestamp gaps in phone videos are padded /
+        // dropped instead of failing the filter graph, and first_pts=0
+        // so a start-time offset does not break it.
+        const hasAudio = /Stream #\d+:\d+.*Audio:/.test(probe.err);
+        const audioArgs = hasAudio
+            ? ['-c:a', 'aac', '-b:a', '160k', '-af', 'aresample=44100:async=1:first_pts=0']
+            : ['-an'];
         const parts = [];
         for (let start = 0, i = 1; start < seconds; start += STATUS_VIDEO_MAX_SECONDS, i++) {
             const output = path.join(dir, 'part' + i + '.mp4');
@@ -95,8 +106,11 @@ async function prepareVideo(buffer, secondsHint) {
             const enc = await run(['-y', '-v', 'error', '-ss', String(start), '-i', input, '-t', String(STATUS_VIDEO_MAX_SECONDS),
                 '-vf', "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
                 '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac', '-b:a', '160k', '-ar', '44100', '-movflags', '+faststart', output]);
-            if (enc.code !== 0) throw new Error('Status video encode failed: ' + enc.err.slice(-200));
+                ...audioArgs, '-movflags', '+faststart', output]);
+            if (enc.code !== 0) {
+                console.error('[UPSTATUS] ffmpeg encode failed (hasAudio=' + hasAudio + '):', enc.err);
+                throw new Error('Status video encode failed: ' + enc.err.slice(-400));
+            }
             await run(['-y', '-v', 'error', '-ss', String(start + Math.min(1, partSeconds / 2)), '-i', input,
                 '-frames:v', '1', '-vf', 'scale=270:-2', '-q:v', '5', thumbPath]);
             const info = await run(['-i', output]);
