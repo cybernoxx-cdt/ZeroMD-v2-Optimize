@@ -857,10 +857,44 @@ async function answerIncoming(voip, sock, callInfo) {
     }
 }
 
+// UDP self-test: VoIP media (DTLS/SCTP/RTP) needs outbound UDP to the
+// WhatsApp relay. Sandboxed/cloud hosts often block it — when blocked, a
+// call dials fine but the phone shows "reconnecting" and the call drops,
+// because the DTLS media handshake can never complete. This test runs
+// once at VoIP setup and logs the verdict, so the cause is visible in
+// the Actions log instead of a mystery "reconnecting".
+async function testUdpConnectivity() {
+    try {
+        const dgram = await import('node:dgram');
+        const sock = dgram.createSocket('udp4');
+        const req = Buffer.alloc(20);
+        req.writeUInt16BE(0x0001, 0); // STUN Binding Request
+        req.writeUInt16BE(0x0000, 2);
+        req.writeUInt32BE(0x2112A442, 4); // magic cookie
+        crypto.randomFillSync(req, 8, 12);
+        const ok = await new Promise((resolve) => {
+            const done = (v) => { clearTimeout(timer); try { sock.close(); } catch {} resolve(v); };
+            const timer = setTimeout(() => done(false), 5000);
+            sock.once('message', () => done(true));
+            sock.once('error', () => done(false));
+            sock.send(req, 19302, 'stun.l.google.com', (err) => { if (err) done(false); });
+        });
+        if (ok) {
+            console.log(`${SESSION_LABEL} ✅ UDP OK — outbound UDP reachable, VoIP media path can open`);
+        } else {
+            console.log(`${SESSION_LABEL} ⚠️ UDP BLOCKED — outbound UDP got no response in 5s. VoIP calls will dial but the phone shows "reconnecting" and the call drops, because the DTLS media handshake can never complete. Run the bot on a host with working UDP (a VPS) for VoIP calls.`);
+        }
+    } catch (e) {
+        console.log(`${SESSION_LABEL} ⚠️ UDP self-test failed:`, e?.message || e);
+    }
+}
+
 async function setupVoip(sock) {
     // Dnuz has a built-in Voip class — no @roamhq/wrtc relay, no tcToken,
     // no native module. ffmpeg/ffprobe only (already on PATH via start()).
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
+    // Fire-and-forget: the verdict lands in the log, it never blocks VoIP.
+    void testUdpConnectivity();
     const voip = await createVoipAdapter(sock, {
         ffmpegPath: FFMPEG,
         ffprobePath: FFPROBE,
