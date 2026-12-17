@@ -1871,7 +1871,7 @@ async function start() {
                         // arrive even if the image host is unreachable.
                         try {
                             const connectButtons = new B.Button(sock)
-                                .setBody('⚙️ *Zero MD — Connected*')
+                                .setBody('⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin')
                                 .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
                                 .setImage(CONNECT_IMAGE_URL)
                                 .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
@@ -1881,7 +1881,7 @@ async function start() {
                             console.log('Connect Button with image failed, retrying plain:', e.message);
                             try {
                                 const plainButtons = new B.Button(sock)
-                                    .setBody('⚙️ *Zero MD — Connected*')
+                                    .setBody('⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin')
                                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
                                     .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
                                     .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
