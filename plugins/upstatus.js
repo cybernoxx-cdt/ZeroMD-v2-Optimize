@@ -1,6 +1,23 @@
 // GOD VOIP MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+//
+// Method: upstream Baileys issue #2794 / PR #2841 (§6 "ultimate" method,
+// researched 2026-12-17). There is NO shipped Baileys fix for the 479
+// (smax-invalid) status bug in any version/fork — PR #2841 was closed
+// unmerged, and 7.2.2 does not fix it. So the fix is applied here, at
+// plugin level:
+//  1. resolveStatusJidList — PR #2841's exact resolver: all-LID audience,
+//     own LID included, unmapped PNs FAIL LOUDLY (never a mixed PN/LID
+//     list, never a silent PN fallback — a PN whose devices can't be
+//     resolved via LID is what collapses the fan-out to self-only and
+//     gets the stanza rejected 479).
+//  2. Pre-flight getUSyncDevices — prove devices resolve BEFORE sending;
+//     zero devices = abort instead of sending a doomed stanza.
+//  3. Send via generateWAMessage + sock.relayMessage (caller-chosen id)
+//     with addressing_mode 'lid', and verify the server ack before
+//     reporting "Uploaded". (Dnuz has no awaitServerAck, so the ack is
+//     captured by hand — same as before.)
+import { downloadContentFromMessage, generateWAMessage, isHostedLidUser, isHostedPnUser, isLidUser, isPnUser, jidNormalizedUser } from '@dnuzi/baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
@@ -47,11 +64,37 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-async function getViewers(sock, config) {
+// PR #2841's resolveStatusJidList, adapted as a plugin helper (exact
+// logic from the PR diff). Never send a PN the mapping store can't
+// resolve — fail loudly instead of emitting a mixed list. Own LID is
+// included (needed for "My status" on own devices). If the account is
+// not LID-migrated (no meLid), legacy PN behaviour is kept.
+async function resolveStatusJidList({ statusJidList, meLid, getLIDsForPNs }) {
+  const recipients = statusJidList.map(jidNormalizedUser);
+  if (!meLid) return [...new Set(recipients)];
+  recipients.push(jidNormalizedUser(meLid));
+  const pnRecipients = [...new Set(recipients.filter(j => isPnUser(j) || isHostedPnUser(j)))];
+  const mappings = pnRecipients.length ? (await getLIDsForPNs(pnRecipients)) || [] : [];
+  const lidByPn = new Map(mappings.map(({ pn, lid }) => [jidNormalizedUser(pn), jidNormalizedUser(lid)]));
+  const resolved = recipients.map(jid => {
+    if (isLidUser(jid) || isHostedLidUser(jid)) return jid;
+    if (isPnUser(jid) || isHostedPnUser(jid)) {
+      const lid = lidByPn.get(jid);
+      if (!lid) throw new Error(`Could not resolve LID for status recipient ${jid} — warm the LID mapping first (a 1:1 exchange with them, or an incoming message), then retry.`);
+      return lid;
+    }
+    throw new Error(`Invalid status recipient JID: ${jid}`);
+  });
+  return [...new Set(resolved)];
+}
+// Build the raw audience (PN JIDs) from the bot's contact cache, then
+// resolve it to all-LID via resolveStatusJidList. Returns
+// { viewers, realCount } — viewers is the all-LID list (own LID
+// included), realCount is the number of viewers other than self.
+async function buildAudience(sock, config) {
   const source = sock.contacts || sock.store?.contacts || {};
   const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
   const rawJids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && !jid.startsWith('status@'));
-  const uniq = [...new Set(rawJids)];
   const toJid = (n) => {
     const d = String(n || '').replace(/\D/g, '');
     return d ? d + '@s.whatsapp.net' : null;
@@ -61,44 +104,28 @@ async function getViewers(sock, config) {
   const ownRaw = String(sock.user?.id || sock.user?.phoneNumber || '');
   const ownNum = ownRaw.split(':')[0].split('@')[0].replace(/\D/g, '');
   const ownPn = ownNum ? ownNum + '@s.whatsapp.net' : null;
-  const selfPns = new Set([ownerPn, botPn, ownPn].filter(Boolean));
-  // The account's own LID identity (if it has one).
-  const ownLid = sock.user?.lid || sock.authState?.creds?.me?.lid || null;
+  // Raw audience: contacts' PNs + owner/bot/own PN (the resolver turns
+  // them into LIDs; unmapped ones throw). LID entries from the contact
+  // cache are passed through as-is by the resolver.
+  const raw = [...new Set([...rawJids, ownerPn, botPn, ownPn].filter(Boolean))];
+  const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid || null;
   const lidMapping = sock.signalRepository?.lidMapping;
-  // Audience MUST be homogeneous (one addressing domain). Mixing @lid
-  // and PN in one status stanza is what upstream Baileys #2794 / PR
-  // #2841 says WhatsApp "drops or rejects with 400 / 479" — and Dnuz
-  // 0.1.8 has no resolver, so the caller must keep the list
-  // single-domain. Upstream resolves PN→LID, and Dnuz defaults the
-  // sender to meLid, so try an all-LID audience FIRST.
-  const lidSet = new Set();
-  for (const j of uniq) {
-    if (j.endsWith('@lid')) { lidSet.add(j); continue; }
-    if (j.endsWith('@s.whatsapp.net')) {
-      try {
-        const lid = await lidMapping?.getLIDForPN?.(j);
-        if (lid && typeof lid === 'string' && lid.endsWith('@lid')) lidSet.add(lid);
-      } catch {}
-    }
-  }
-  if (ownLid && typeof ownLid === 'string' && ownLid.endsWith('@lid')) lidSet.add(ownLid);
-  const realLidCount = [...lidSet].filter(j => j !== ownLid).length;
-  if (realLidCount > 0) {
-    return { viewers: [...lidSet], mode: 'lid', realCount: realLidCount };
-  }
-  // Fallback: all-PN audience (PN contacts + owner/bot/own PN).
-  const pnSet = new Set(uniq.filter(j => j.endsWith('@s.whatsapp.net')));
-  for (const p of [ownerPn, botPn, ownPn]) if (p) pnSet.add(p);
-  const realPnCount = [...pnSet].filter(j => !selfPns.has(j)).length;
-  return { viewers: [...pnSet], mode: 'pn', realCount: realPnCount };
+  const viewers = await resolveStatusJidList({
+    statusJidList: raw,
+    meLid,
+    getLIDsForPNs: (pns) => lidMapping?.getLIDsForPNs?.(pns),
+  });
+  const ownLidNorm = meLid ? jidNormalizedUser(meLid) : null;
+  const realCount = viewers.filter(j => j !== ownLidNorm).length;
+  return { viewers, realCount, meLid };
 }
-// Arm an ack capture BEFORE sending. sendStatus only relays the
+// Arm an ack capture BEFORE sending. relayMessage only relays the
 // stanza and returns a locally-generated id — that id alone does NOT
 // prove WhatsApp accepted the status (the "Uploaded" reply was a fake
 // success). The server replies <ack id=... class="message">, optionally
 // with error="400|479|463". This starts listening immediately (so no
 // ack is missed) and returns { waitFor(id), cleanup() } so the caller
-// can look the ack up once sendStatus resolves with the id.
+// can look the ack up once the send resolves with the id.
 // waitFor returns the ack node, null on timeout (not verified), or
 // { skipped: true } when there is no ws to listen on.
 function armAckCapture(sock) {
@@ -157,28 +184,37 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const { viewers, mode, realCount } = await getViewers(sock, config);
+      // §6 step 1 — resolve the audience to all-LID (PR #2841). Never
+      // a mixed list, never a silent PN fallback.
+      const { viewers, realCount } = await buildAudience(sock, config);
       if (!viewers.length || realCount === 0) {
         throw new Error('No real status viewers yet — WhatsApp contact list has not synced. Wait for contact sync after reconnecting, then try again. (An audience of only this account is rejected by WhatsApp.)');
       }
-
-      // @dnuzi/baileys documents sendStatus() for status stories.
-      // Do not fall back to a fabricated self-JID or a normal chat send.
-      // addressing_mode must MATCH the audience domain: 'lid' for an
-      // all-LID audience (upstream #2841 direction; Dnuz defaults the
-      // sender to meLid), 'pn' for an all-PN audience. A mismatched
-      // LID-sender + PN-audience stanza is what WhatsApp drops or
-      // rejects with 400/479.
-      // The ack capture MUST be armed BEFORE sending — sendStatus only
-      // relays the stanza and returns a locally-generated id, which
-      // proves nothing. Only a clean server ack proves acceptance.
-      const ackCapture = armAckCapture(sock);
-      const sent = await sock.sendStatus(payload, { statusJidList: viewers, additionalAttributes: { addressing_mode: mode } });
-      if (!sent?.key?.id) {
-        ackCapture.cleanup();
-        throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
+      // §6 step 2 — pre-flight: prove the devices resolve BEFORE
+      // sending. The #2794 failure mode is an empty USync device list
+      // for PN contacts; an empty list here means the send would 479.
+      if (typeof sock.getUSyncDevices === 'function') {
+        const devices = await sock.getUSyncDevices(viewers, true, false).catch(() => null);
+        if (devices && !devices.length) {
+          throw new Error('USync returned zero devices for the resolved LID audience — mappings are stale; aborting instead of sending a doomed stanza. Warm the LID mapping (a 1:1 exchange with a viewer, or an incoming message), then retry.');
+        }
       }
-      const ack = await ackCapture.waitFor(sent.key.id, 15000);
+      // §6 step 3 — send via generateWAMessage + relayMessage with a
+      // caller-chosen id (not sendStatus/sendMessage, which swallow the
+      // ack). addressing_mode 'lid' matches the all-LID audience.
+      // The ack capture MUST be armed BEFORE sending — only a clean
+      // server ack proves acceptance.
+      const fullMsg = await generateWAMessage('status@broadcast', payload, {
+        userJid: sock.user.id,
+        upload: sock.waUploadToServer,
+      });
+      const ackCapture = armAckCapture(sock);
+      await sock.relayMessage('status@broadcast', fullMsg.message, {
+        messageId: fullMsg.key.id,
+        statusJidList: viewers,
+        additionalAttributes: { addressing_mode: 'lid' },
+      });
+      const ack = await ackCapture.waitFor(fullMsg.key.id, 15000);
       ackCapture.cleanup();
       if (!ack) {
         throw new Error('Status NOT confirmed — no server ack in 15 s. Not assuming uploaded.');
@@ -187,14 +223,14 @@ export default {
         // No ws to listen on: fall back to the id check, but say so
         // instead of claiming a verified upload.
         await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-        return reply('✅ *WhatsApp Status Sent*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (' + mode + ')' + '\n⚠️ Server ack could not be verified on this connection.');
+        return reply('✅ *WhatsApp Status Sent*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (lid)' + '\n⚠️ Server ack could not be verified on this connection.');
       }
       if (ack.attrs?.error || ack.error) {
         const code = ack.attrs?.error ?? ack.error;
         throw new Error('WhatsApp rejected the status (server ack error ' + code + '). Not uploaded.');
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (' + mode + ')' + '\n✦ Original media quality preserved where WhatsApp allows.');
+      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (lid)' + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
