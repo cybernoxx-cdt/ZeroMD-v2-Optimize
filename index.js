@@ -1859,6 +1859,10 @@ async function start() {
     };
     sock.ev.on('contacts.upsert', addStatusContacts);
     sock.ev.on('contacts.update', addStatusContacts);
+    // Chat events are emitted independently of full-history/contact sync.
+    // Keep direct one-to-one chat JIDs as status recipients as they arrive.
+    sock.ev.on('chats.upsert', addStatusChats);
+    sock.ev.on('chats.update', addStatusChats);
     sock.ev.on('messaging-history.set', ({ contacts = [], chats = [] } = {}) => {
         addStatusContacts(contacts);
         addStatusChats(chats);
