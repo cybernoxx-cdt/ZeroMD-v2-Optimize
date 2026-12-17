@@ -1804,8 +1804,7 @@ async function start() {
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         markOnlineOnConnect: false,
-        syncFullHistory: false,
-        shouldSyncHistoryMessage: () => false,
+        syncFullHistory: true,
         ...(NUMBER.startsWith('94') ? { countryCode: 'LK' } : {}),
         auth: {
             creds: state.creds,
