@@ -154,6 +154,26 @@ async function cacheMessage(sock, message) {
   if (hasViewOnce(message.message)) return;
 
   const content = unwrap(message.message);
+  // REVOKE via upsert — THE fix (v1 c4805e7, ported): a delete arrives
+  // as a protocolMessage through messages.upsert, and this library
+  // never emits messages.update for a revoke (no REVOKE handler in
+  // messages-recv.js emits it), so the messages.update path alone
+  // NEVER fires and deletes were silently lost. Catch the REVOKE here
+  // and recover the cached message. The cache entry is removed inside
+  // recoverDeleted, so a later messages.update for the same revoke
+  // (if one ever arrives) is a no-op — no double-send.
+  const protoMsg = content?.protocolMessage;
+  if (protoMsg && (protoMsg.type === 0 || protoMsg.type === 'REVOKE')) {
+    const revokedId = protoMsg.key?.id;
+    if (revokedId) {
+      console.log('[ANTIDELETE] Revoke seen via upsert: ' + revokedId);
+      const deleterRaw = message.key?.participantAlt || message.key?.participant ||
+        (!String(message.key?.remoteJid || '').endsWith('@g.us') ? message.key?.remoteJid : '');
+      try { await recoverDeleted(sock, revokedId, deleterRaw); }
+      catch (error) { console.log('[ANTIDELETE] Upsert-revoke recovery failed:', error?.message || error); }
+    }
+    return;
+  }
   if (!content || content.protocolMessage || content.senderKeyDistributionMessage) return;
   const keys = Object.keys(content);
   if (keys.length === 1 && keys[0] === 'messageContextInfo') return;
@@ -212,13 +232,11 @@ function ownInbox(sock) {
   return '';
 }
 
-async function buildInfo(sock, item, update) {
+async function buildInfo(sock, item, deleterRaw) {
   let chatName = item.isGroup ? item.chat.split('@')[0] : 'Private chat';
   if (item.isGroup) {
     try { chatName = (await sock.groupMetadata(item.chat)).subject || chatName; } catch {}
   }
-  const deleterRaw = update.key?.participantAlt || update.key?.participant ||
-    (!item.isGroup ? update.key?.remoteJid : '');
   const deleterNumber = jidNumber(deleterRaw);
   const time = new Date(item.timestamp).toLocaleString('en-GB', {
     timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'medium'
@@ -235,20 +253,19 @@ async function buildInfo(sock, item, update) {
   ].filter(Boolean).join('\n');
 }
 
-async function sendDeleted(sock, update) {
-  const proto = update.update?.message?.protocolMessage;
-  const revoke = proto?.type === 0 || proto?.type === 'REVOKE' ||
-    update.update?.message === null || update.update?.messageStubType === 1;
-  if (!revoke) return;
-  const id = proto?.key?.id || update.key?.id;
-  if (!id) return;
+// Shared recovery — used by BOTH revoke paths (upsert + messages.update).
+// Looks the message up, removes the cache entry IMMEDIATELY (so a revoke
+// seen via both paths cannot double-send), then forwards the recovered
+// content to the bot's own inbox. Returns true when a message was sent.
+async function recoverDeleted(sock, id, deleterRaw) {
+  if (!id) return false;
   const item = cache.get(id);
-  if (!item || item.fromMe) return;
-
+  if (!item || item.fromMe) return false;
+  removeEntry(id);
   const inbox = ownInbox(sock);
-  if (!inbox) return;
+  if (!inbox) return false;
   if (item.mediaPromise) await item.mediaPromise;
-  const info = await buildInfo(sock, item, update);
+  const info = await buildInfo(sock, item, deleterRaw);
   const content = item.content;
   const media = mediaOf(content);
   const sendText = text => sock.sendMessage(inbox, { text: info + '\n\n' + text });
@@ -259,7 +276,6 @@ async function sendDeleted(sock, update) {
   } else if (media && item.media) {
     const caption = cleanCaption(media.node.caption || '', 1000);
     const textCaption = info + '\n\n' + (caption ? '📝 *Caption:* ' + caption : '');
-    const common = { mimetype: media.node.mimetype || undefined };
     if (media.type === 'image') await sock.sendMessage(inbox, { image: item.media, caption: textCaption });
     else if (media.type === 'video') await sock.sendMessage(inbox, { video: item.media, caption: textCaption, mimetype: media.node.mimetype || 'video/mp4', gifPlayback: !!media.node.gifPlayback });
     else if (media.type === 'audio') await sock.sendMessage(inbox, { audio: item.media, mimetype: media.node.mimetype || 'audio/ogg; codecs=opus', ptt: !!media.node.ptt });
@@ -291,6 +307,22 @@ async function sendDeleted(sock, update) {
   } else {
     await sendText('📦 *Deleted message type:* ' + clean(Object.keys(content)[0] || 'unknown', 100));
   }
+  console.log('[ANTIDELETE] Recovered deleted message ' + id);
+  return true;
+}
+
+// messages.update path — thin wrapper: detect the revoke, extract the
+// revoked id + deleter, hand off to recoverDeleted.
+async function sendDeleted(sock, update) {
+  const proto = update.update?.message?.protocolMessage;
+  const revoke = proto?.type === 0 || proto?.type === 'REVOKE' ||
+    update.update?.message === null || update.update?.messageStubType === 1;
+  if (!revoke) return;
+  const id = proto?.key?.id || update.key?.id;
+  if (!id) return;
+  const deleterRaw = update.key?.participantAlt || update.key?.participant ||
+    update.key?.remoteJid || '';
+  await recoverDeleted(sock, id, deleterRaw);
 }
 
 const cleanupTimer = setInterval(trimCache, 15 * 60 * 1000);
