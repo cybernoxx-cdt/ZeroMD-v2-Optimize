@@ -47,35 +47,50 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-function getViewers(sock, config) {
+async function getViewers(sock, config) {
   const source = sock.contacts || sock.store?.contacts || {};
   const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-  // Audience MUST be homogeneous: all @s.whatsapp.net (PN). Mixing
-  // @lid and PN in one status stanza is what upstream Baileys #2794 /
-  // PR #2841 says WhatsApp "drops or rejects with 400 / 479" — and
-  // Dnuz 0.1.8 has no resolver for it, so the caller must keep the
-  // list single-domain. LID contacts are dropped here (PN is the
-  // domain the owner/bot JIDs use).
-  const jids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && !jid.startsWith('status@'));
-  const out = [...new Set(jids)];
-  // Fallback: sock.contacts is only filled by contacts.upsert /
-  // messaging-history.set, so it can be empty right after a restart
-  // (that is the "contact list has not synced yet" failure). The owner
-  // number and the bot number are always known, so the audience is
-  // never empty.
+  const rawJids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && !jid.startsWith('status@'));
+  const uniq = [...new Set(rawJids)];
   const toJid = (n) => {
     const d = String(n || '').replace(/\D/g, '');
     return d ? d + '@s.whatsapp.net' : null;
   };
-  for (const n of (config?.owners || [])) { const j = toJid(n); if (j && !out.includes(j)) out.push(j); }
-  const botJid = toJid(config?.number);
-  if (botJid && !out.includes(botJid)) out.push(botJid);
-  // Last resort: the bot's own connected JID (always known after connect).
+  const ownerPn = toJid(config?.owners?.[0]);
+  const botPn = toJid(config?.number);
   const ownRaw = String(sock.user?.id || sock.user?.phoneNumber || '');
   const ownNum = ownRaw.split(':')[0].split('@')[0].replace(/\D/g, '');
-  const ownJid = ownNum ? ownNum + '@s.whatsapp.net' : null;
-  if (ownJid && !out.includes(ownJid)) out.push(ownJid);
-  return out;
+  const ownPn = ownNum ? ownNum + '@s.whatsapp.net' : null;
+  const selfPns = new Set([ownerPn, botPn, ownPn].filter(Boolean));
+  // The account's own LID identity (if it has one).
+  const ownLid = sock.user?.lid || sock.authState?.creds?.me?.lid || null;
+  const lidMapping = sock.signalRepository?.lidMapping;
+  // Audience MUST be homogeneous (one addressing domain). Mixing @lid
+  // and PN in one status stanza is what upstream Baileys #2794 / PR
+  // #2841 says WhatsApp "drops or rejects with 400 / 479" — and Dnuz
+  // 0.1.8 has no resolver, so the caller must keep the list
+  // single-domain. Upstream resolves PN→LID, and Dnuz defaults the
+  // sender to meLid, so try an all-LID audience FIRST.
+  const lidSet = new Set();
+  for (const j of uniq) {
+    if (j.endsWith('@lid')) { lidSet.add(j); continue; }
+    if (j.endsWith('@s.whatsapp.net')) {
+      try {
+        const lid = await lidMapping?.getLIDForPN?.(j);
+        if (lid && typeof lid === 'string' && lid.endsWith('@lid')) lidSet.add(lid);
+      } catch {}
+    }
+  }
+  if (ownLid && typeof ownLid === 'string' && ownLid.endsWith('@lid')) lidSet.add(ownLid);
+  const realLidCount = [...lidSet].filter(j => j !== ownLid).length;
+  if (realLidCount > 0) {
+    return { viewers: [...lidSet], mode: 'lid', realCount: realLidCount };
+  }
+  // Fallback: all-PN audience (PN contacts + owner/bot/own PN).
+  const pnSet = new Set(uniq.filter(j => j.endsWith('@s.whatsapp.net')));
+  for (const p of [ownerPn, botPn, ownPn]) if (p) pnSet.add(p);
+  const realPnCount = [...pnSet].filter(j => !selfPns.has(j)).length;
+  return { viewers: [...pnSet], mode: 'pn', realCount: realPnCount };
 }
 // Arm an ack capture BEFORE sending. sendStatus only relays the
 // stanza and returns a locally-generated id — that id alone does NOT
@@ -142,24 +157,23 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = getViewers(sock, config);
-      if (!viewers.length) {
-        throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
+      const { viewers, mode, realCount } = await getViewers(sock, config);
+      if (!viewers.length || realCount === 0) {
+        throw new Error('No real status viewers yet — WhatsApp contact list has not synced. Wait for contact sync after reconnecting, then try again. (An audience of only this account is rejected by WhatsApp.)');
       }
 
       // @dnuzi/baileys documents sendStatus() for status stories.
       // Do not fall back to a fabricated self-JID or a normal chat send.
-      // addressing_mode 'pn' is REQUIRED here: Dnuz defaults the status
-      // sender identity to meLid whenever the account has a LID, even
-      // when the whole audience is @s.whatsapp.net — that mixed
+      // addressing_mode must MATCH the audience domain: 'lid' for an
+      // all-LID audience (upstream #2841 direction; Dnuz defaults the
+      // sender to meLid), 'pn' for an all-PN audience. A mismatched
       // LID-sender + PN-audience stanza is what WhatsApp drops or
-      // rejects with 400/479 (upstream #2794). Forcing 'pn' makes the
-      // sender identity meId, matching the all-PN audience.
+      // rejects with 400/479.
       // The ack capture MUST be armed BEFORE sending — sendStatus only
       // relays the stanza and returns a locally-generated id, which
       // proves nothing. Only a clean server ack proves acceptance.
       const ackCapture = armAckCapture(sock);
-      const sent = await sock.sendStatus(payload, { statusJidList: viewers, additionalAttributes: { addressing_mode: 'pn' } });
+      const sent = await sock.sendStatus(payload, { statusJidList: viewers, additionalAttributes: { addressing_mode: mode } });
       if (!sent?.key?.id) {
         ackCapture.cleanup();
         throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
@@ -173,14 +187,14 @@ export default {
         // No ws to listen on: fall back to the id check, but say so
         // instead of claiming a verified upload.
         await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-        return reply('✅ *WhatsApp Status Sent*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + viewers.length + '\n⚠️ Server ack could not be verified on this connection.');
+        return reply('✅ *WhatsApp Status Sent*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (' + mode + ')' + '\n⚠️ Server ack could not be verified on this connection.');
       }
       if (ack.attrs?.error || ack.error) {
         const code = ack.attrs?.error ?? ack.error;
         throw new Error('WhatsApp rejected the status (server ack error ' + code + '). Not uploaded.');
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + viewers.length + '\n✦ Original media quality preserved where WhatsApp allows.');
+      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n👥 *Viewers:* ' + realCount + ' (' + mode + ')' + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
