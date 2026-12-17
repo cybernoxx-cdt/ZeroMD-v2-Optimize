@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // .event — send a WhatsApp event message (shows as an event card with
 // Going / Maybe / Can't go responses).
 //   .event <name> | <desc> | <YYYY-MM-DD HH:mm> [| <location>]
@@ -63,7 +64,7 @@ export default {
         if (fifth) locationRaw = fifth;
         const { location, extraText } = parseLocation(locationRaw);
         try {
-            await sock.sendMessage(jid, {
+            await sendReply(sock, jid, {
                 event: {
                     name: name.slice(0, 100),
                     description: String(description).slice(0, 1000) + extraText,
@@ -71,7 +72,7 @@ export default {
                     endDate,
                     location,
                 },
-            }, { quoted: m });
+            }, m);
         } catch (error) {
             return reply('❌ Event send failed: ' + (error?.message || 'Unknown error'));
         }

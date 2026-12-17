@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // .owner — owner contact plus advanced native-flow actions.
 
 export default {
@@ -10,7 +11,7 @@ export default {
     async run({ sock, jid, m, config, prefix }) {
         const number = String(config.number || '').replace(/[^0-9]/g, '');
         if (!number) {
-            await sock.sendMessage(jid, { text: '⚠️ Owner number is not configured.' }, { quoted: m });
+            await sendReply(sock, jid, { text: '⚠️ Owner number is not configured.' }, m);
             return;
         }
 
@@ -24,11 +25,7 @@ export default {
             'END:VCARD',
         ].join('\n');
 
-        await sock.sendMessage(
-            jid,
-            { contacts: { displayName: config.ownerName, contacts: [{ vcard }] } },
-            { quoted: m },
-        );
+        await sendReply(sock, jid, { contacts: { displayName: config.ownerName, contacts: [{ vcard }] } }, m);
 
         await sock.sendMessage(jid, {
             text: [
@@ -49,6 +46,6 @@ export default {
                 { text: '📜 Command Menu', id: `${prefix}menu` },
                 { text: '✨ Zero MD Features', id: `${prefix}features` },
             ],
-        }, { quoted: m });
+        }, m);
     },
 };

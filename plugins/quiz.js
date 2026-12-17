@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // .quiz — send a quiz poll (one correct answer).
 //   .quiz <question> | <correct answer> | <wrong 1> | <wrong 2> [...]
 // Kurosaki builds quiz polls as pollCreationMessageV5 (pollType 1,
@@ -32,7 +33,7 @@ export default {
         if (wrong.length > 10) return reply('❌ Too many options — keep it to 11 or fewer answers in total.');
         const values = shuffle([correct, ...wrong]);
         try {
-            await sock.sendMessage(jid, {
+            await sendReply(sock, jid, {
                 poll: {
                     name: question.slice(0, 300),
                     values: values.map(value => String(value).slice(0, 100)),
@@ -40,7 +41,7 @@ export default {
                     pollType: 1,
                     correctAnswer: correct,
                 },
-            }, { quoted: m });
+            }, m);
         } catch (error) {
             return reply('❌ Quiz poll failed: ' + (error?.message || 'Unknown error') +
                 '\n\nNote: Kurosaki quiz polls are built for channels/newsletters — WhatsApp may not render them in a normal chat or group.');

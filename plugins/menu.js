@@ -1,4 +1,5 @@
 import { Carousel } from 'kurosaki-baileys';
+import { sendReply, sendButton } from '../lib/reply.js';
 import { sendNativeMenuIntro, getMenuImage } from '../lib/menu-media.js';
 
 const MENU_TTL_MS = 10 * 60 * 1000;
@@ -186,7 +187,7 @@ async function sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups)
       cb.button('▶ Open', prefix + 'menu ' + key);
     });
   }
-  await carousel.send(jid, { quoted: m });
+  await sendButton(carousel, jid, m);
   return true;
 }
 
@@ -214,18 +215,18 @@ export default {
         } catch (error) {
           console.log('[MENU] All-commands carousel failed, using text list:', error?.message || error);
         }
-        return sock.sendMessage(jid, {
+        return sendReply(sock, jid, {
           text: buildAllCommands(plugins, prefix, config.botName),
           footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-        }, { quoted: m });
+        }, m);
       }
       if (!LABELS[category] || !groups.has(category)) {
         return reply('❌ Invalid category. Type ' + prefix + 'menu to open categories.');
       }
-      return sock.sendMessage(jid, {
+      return sendReply(sock, jid, {
         text: buildSubmenu(category, groups, prefix, config.botName),
         footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-      }, { quoted: m });
+      }, m);
     }
 
     const rows = categoryRows(groups, prefix);
@@ -281,10 +282,10 @@ export default {
     const body = key === 'all'
       ? buildAllCommands(plugins, prefix, config.botName)
       : buildSubmenu(key, groups, prefix, config.botName);
-    await sock.sendMessage(jid, {
+    await sendReply(sock, jid, {
       text: body,
       footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱'
-    }, { quoted: m });
+    }, m);
     return true;
   }
 };

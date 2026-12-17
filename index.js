@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import config from './config.js';
 import { loadSession, sessionHash, validateSessionDir, encryptSessionData, decryptSessionData } from './session.js';
 import { unwrapMessage } from './lib/unwrap.js';
+import { sendReply, sendButton } from './lib/reply.js';
 import { downloadToFile } from './lib/download.js';
 import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
 import { validateMediaFile } from './security.js';
@@ -1470,7 +1471,7 @@ async function executeCommand(sock, m) {
         }
         // Route plain-text selections to every plugin that owns an active
         // conversation (the menu number reply, and other reply plugins).
-        const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
+        const reply = (t) => sendReply(sock, jid, { text: t }, m);
         for (const activePlugin of REPLY_PLUGIN_LIST) {
             try {
                 const handled = await activePlugin.onMessage({
@@ -1518,7 +1519,7 @@ async function executeCommand(sock, m) {
     const allowed = isOwner || publicAllowed;
     if (!allowed) return;
 
-    const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: m });
+    const reply = (t) => sendReply(sock, jid, { text: t }, m);
 
     if (isMode || isSelf || isPublic) {
         if (!isOwner) return;
@@ -1547,11 +1548,11 @@ async function executeCommand(sock, m) {
                     .addReply('🔒 Private', `${prefix}mode self`)
                     .addReply('👥 Groups Only', `${prefix}mode group`)
                     .addReply('📥 Inbox Only', `${prefix}mode inbox`);
-                await modeButtons.send(jid, { quoted: m });
+                await sendButton(modeButtons, jid, m);
             } catch (e) {
                 console.log('[MODE] Buttons failed, falling back to card + list:', e.message);
                 const card = `✨ *Zero MD — Mode Config*\n\n${cardBody}\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
-                try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
+                try { await sendReply(sock, jid, { text: card }, m); } catch {}
                 try {
                     // Kurosaki has no conversion branch for the old friendly
                     // list shape ({text, title, footer, buttonText,
@@ -1568,7 +1569,7 @@ async function executeCommand(sock, m) {
                     modeList.makeRow('', '🔒 Private Mode', 'Owner only', `${prefix}mode self`);
                     modeList.makeRow('', '👥 Groups Only', 'Groups only', `${prefix}mode group`);
                     modeList.makeRow('', '📥 Inbox Only', 'Inbox only', `${prefix}mode inbox`);
-                    await modeList.send(jid, { quoted: m });
+                    await sendButton(modeList, jid, m);
                 } catch (e2) {
                     console.log('[MODE] List fallback failed, card already sent:', e2.message);
                 }
@@ -1658,7 +1659,7 @@ async function executeCommand(sock, m) {
 
     if (isPing) {
         const t = Date.now();
-        const sent = await sock.sendMessage(jid, { text: '🏓 Pinging...' }, { quoted: m });
+        const sent = await sendReply(sock, jid, { text: '🏓 Pinging...' }, m);
         const ms = Date.now() - t;
         const result = `🏓 *Pong!*\n⚡ Speed: *${ms} ms*\n\n${texts.footer}`;
         try {
@@ -1679,7 +1680,7 @@ async function handleCommand(sock, m) {
         console.log(`${SESSION_LABEL} ❌ Command handler failed:`, message);
         const jid = m?.key?.remoteJid;
         if (jid && jid !== 'status@broadcast') {
-            try { await sock.sendMessage(jid, { text: `⚠️ Command failed: ${message}\n\n${texts.footer}` }, { quoted: m }); } catch {}
+            try { await sendReply(sock, jid, { text: `⚠️ Command failed: ${message}\n\n${texts.footer}` }, m); } catch {}
         }
     } finally {
         const elapsed = Math.round(performance.now() - startedAt);

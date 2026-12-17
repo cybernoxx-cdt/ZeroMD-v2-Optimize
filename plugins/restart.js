@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // Zero MD — owner-only full bot restart
 // In GitHub Actions, signal the multi-session supervisor so it gracefully
 // stops every WhatsApp worker. The workflow's supervisor loop starts them all again.
@@ -13,13 +14,13 @@ export default {
 
     async run({ sock, jid, m, isOwner }) {
         if (!isOwner) {
-            await sock.sendMessage(jid, { text: '⛔ Owner only command.' }, { quoted: m });
+            await sendReply(sock, jid, { text: '⛔ Owner only command.' }, m);
             return;
         }
 
-        await sock.sendMessage(jid, {
+        await sendReply(sock, jid, {
             text: '╭━━〔 🔄 Zero MD RESTART 〕━━╮\n\n⏳ Graceful restart requested.\n🧹 Stopping all WhatsApp sessions...\n🚀 The supervisor will start them again automatically.\n\n✦ Zero MD'
-        }, { quoted: m });
+        }, m);
 
         // Allow WhatsApp to flush the acknowledgement before signaling parent.
         await wait(1800);

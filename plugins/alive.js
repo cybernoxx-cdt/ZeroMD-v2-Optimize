@@ -10,6 +10,7 @@
 // image is unavailable, and the voice note is still optional (its failure
 // never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
+import { sendReply } from '../lib/reply.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 
@@ -173,13 +174,13 @@ export default {
             nativeFlow,
         };
         try {
-            await sock.sendMessage(jid, card, { quoted: m });
+            await sendReply(sock, jid, card, m);
         } catch (error) {
             console.warn('[ALIVE CARD] Interactive card failed; sending text fallback:', error?.message || error);
-            await sock.sendMessage(jid, {
+            await sendReply(sock, jid, {
                 text: caption,
                 nativeFlow,
-            }, { quoted: m });
+            }, m);
         }
 
         // Voice note is an optional second message, sent from the cached
@@ -187,11 +188,11 @@ export default {
         // Its failure must not cancel the Alive card (already sent).
         if (cachedVoice) {
             try {
-                await sock.sendMessage(jid, {
+                await sendReply(sock, jid, {
                     audio: cachedVoice,
                     mimetype: 'audio/ogg; codecs=opus',
                     ptt: true,
-                }, { quoted: m });
+                }, m);
             } catch (error) {
                 console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
             }

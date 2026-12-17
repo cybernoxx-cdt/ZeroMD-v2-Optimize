@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // Zero MD — Pair plugin (.pair)
 // Get a WhatsApp pairing code for a number, via the Shaviya session
 // generator (the user's own site). Modelled on the SHAVIYA-XMD bot's
@@ -72,7 +73,7 @@ export default {
     }
 
     try {
-      await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
+      await sendReply(sock, jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), CODE_TIMEOUT_MS);
       let res;
@@ -119,7 +120,7 @@ export default {
         '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
       const nativeFlow = [{ text: '📋 Copy Pair Code', copy: code }];
       try {
-        await sock.sendMessage(jid, { text: card, nativeFlow }, { quoted: m });
+        await sock.sendMessage(jid, { text: card, nativeFlow }, m);
       } catch (error) {
         console.warn('[PAIR CARD] Interactive card failed; sending text fallback:', error?.message || error);
         await reply(card);

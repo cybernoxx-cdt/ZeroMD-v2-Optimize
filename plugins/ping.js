@@ -1,3 +1,4 @@
+import { sendReply } from '../lib/reply.js';
 // .ping — check bot response speed
 
 export default {
@@ -9,13 +10,13 @@ export default {
 
     async run({ sock, jid, m, config }) {
         const t = Date.now();
-        const sent = await sock.sendMessage(jid, { text: '🏓 Pinging...' }, { quoted: m });
+        const sent = await sendReply(sock, jid, { text: '🏓 Pinging...' }, m);
         const ms = Date.now() - t;
         const result = `🏓 *Pong!*\n⚡ Speed: *${ms} ms*\n\n${config.texts.footer}`;
         try {
-            await sock.sendMessage(jid, { text: result, edit: sent.key });
+            await sendReply(sock, jid, { text: result, edit: sent.key });
         } catch {
-            await sock.sendMessage(jid, { text: result }, { quoted: m });
+            await sock.sendMessage(jid, { text: result }, m);
         }
     },
 };
