@@ -54,24 +54,28 @@ async function download(node, type) {
   return buffer;
 }
 
+function normalizeJid(value) {
+  return typeof value === 'string' ? value.replace(/:\\d+(?=@)/, '') : '';
+}
+
 function getViewers(sock) {
   const sources = [sock.contacts, sock.store?.contacts, sock.contactStore].filter(Boolean);
-  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0].replace(/:\\d+$/, '');
-  const jids = [];
+  const ownRaw = normalizeJid(sock.user?.id || sock.user?.jid || '');
+  const ownNumber = String(sock.user?.id || sock.user?.phoneNumber || '')
+    .split('@')[0].split(':')[0].replace(/\\D/g, '');
+  const ownJids = new Set([ownRaw, ownNumber ? ownNumber + '@s.whatsapp.net' : ''].filter(Boolean));
+  const jids = new Set();
 
   for (const source of sources) {
     const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
     for (const [key, contact] of entries) {
-      const raw = contact?.id || contact?.jid || key;
-      if (typeof raw !== 'string') continue;
-      const jid = raw.replace(/:\\d+(?=@)/, '');
-      if (jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@')) {
-        jids.push(jid);
-      }
+      const jid = normalizeJid(contact?.id || contact?.jid || key);
+      if (!jid || ownJids.has(jid) || jid.startsWith('status@')) continue;
+      if (jid.endsWith('@s.whatsapp.net')) jids.add(jid);
     }
   }
 
-  return [...new Set(jids)];
+  return [...jids];
 }
 
 async function waitForViewers(sock, timeoutMs = 20000) {
