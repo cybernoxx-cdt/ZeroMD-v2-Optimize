@@ -16,7 +16,7 @@
 //   `.album cancel` clears the collection. Collections expire after
 //   10 minutes. Caption-less photos ARE collected: the hook listens to
 //   messages.upsert directly, not to command text.
-import { downloadContentFromMessage, generateWAMessage, generateWAMessageFromContent, generateMessageIDV2 } from 'kurosaki-baileys';
+import { downloadContentFromMessage, generateWAMessage, generateWAMessageFromContent, generateMessageIDV2 } from 'supunfernando-vip-baileys';
 import crypto from 'node:crypto';
 import { unwrapMessage } from '../lib/unwrap.js';
 

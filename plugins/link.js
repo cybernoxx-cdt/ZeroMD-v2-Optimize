@@ -1,5 +1,5 @@
 // .link — upload replied WhatsApp media to DNUZ and return its public URL.
-import { downloadContentFromMessage } from 'kurosaki-baileys';
+import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
 
 const BASE = ((ctx) => (ctx?.config?.hosts?.dnuzApiBase || process.env.DNUZ_API_BASE || 'https://db.dnuz.top'));
 const LINK_EXPIRY_SECONDS = 7 * 24 * 3600; // links expire after 7 days (was: never)

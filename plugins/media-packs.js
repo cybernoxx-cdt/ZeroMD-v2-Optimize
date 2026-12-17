@@ -1,4 +1,4 @@
-import { downloadContentFromMessage } from 'kurosaki-baileys';
+import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
 import { saveLatestCallMedia, saveCallMediaToPlaylist, clearCallMediaPlaylist, MAX_PLAYLIST_ITEMS } from '../lib/media-store.js';
 
 function unwrap(message) {
