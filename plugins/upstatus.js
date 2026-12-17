@@ -47,12 +47,58 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-function getViewers(sock) {
+// Latest logic (Dec 2026 deep research — Baileys issue #2794 / PR #2841 /
+// Amarula post_status rule; NO Baileys version or fork ships a verified
+// fix, so this is the strongest available method, not a proven one):
+// The live 400 happens because Dnuz sends a LID sender identity (meLid)
+// with a PN participant list and no addressing_mode — a mixed stanza the
+// server rejects. So resolve the audience to LIDs FIRST (PN→LID via the
+// lidMapping store, unmapped PNs dropped — never a mixed list), include
+// the sender's own LID, pre-flight USync to confirm devices exist, and
+// send with addressing_mode 'lid'. Non-LID accounts keep legacy PN.
+async function resolveStatusJidList(sock) {
   const source = sock.contacts || sock.store?.contacts || {};
   const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
-  const jids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@'));
-  return [...new Set(jids)];
+  const ownPn = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
+  const pns = [...new Set(entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== ownPn && !jid.startsWith('status@')))];
+  const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid || null;
+  const lidMapping = sock.signalRepository?.lidMapping;
+  // No LID on this account and no resolver: legacy PN audience (old behaviour).
+  if (!meLid && !lidMapping?.getLIDForPN && !lidMapping?.getLIDsForPNs) {
+    return { viewers: pns, mode: 'pn', realCount: pns.length };
+  }
+  const lids = new Set();
+  if (meLid) lids.add(String(meLid).endsWith('@lid') ? String(meLid) : String(meLid) + '@lid');
+  if (lidMapping?.getLIDsForPNs) {
+    try {
+      const mapped = await lidMapping.getLIDsForPNs(pns);
+      for (const entry of mapped || []) {
+        if (entry?.lid) lids.add(String(entry.lid).endsWith('@lid') ? String(entry.lid) : String(entry.lid) + '@lid');
+      }
+    } catch {}
+  } else if (lidMapping?.getLIDForPN) {
+    for (const pn of pns) {
+      try {
+        const lid = await lidMapping.getLIDForPN(pn);
+        if (lid) lids.add(String(lid).endsWith('@lid') ? String(lid) : String(lid) + '@lid');
+      } catch {}
+    }
+  }
+  const viewers = [...lids];
+  return { viewers, mode: 'lid', realCount: viewers.length };
+}
+// Pre-flight: confirm the LID audience actually has devices. An empty
+// USync device list is the #2794 trap — the fan-out collapses to self-only
+// and the server rejects the stanza (479). Abort instead of sending doomed.
+async function preflightDevices(sock, viewers) {
+  if (typeof sock.getUSyncDevices !== 'function') return { ok: true, skipped: true };
+  try {
+    const devices = await sock.getUSyncDevices(viewers, true, false);
+    const count = Array.isArray(devices) ? devices.length : (devices ? Object.keys(devices).length : 0);
+    return { ok: count > 0, count };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
 }
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
@@ -118,16 +164,29 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = getViewers(sock);
-      if (!viewers.length) {
-        throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
+      const { viewers, mode, realCount } = await resolveStatusJidList(sock);
+      if (!realCount) {
+        throw new Error('No real status viewers yet — WhatsApp contact list / LID mappings have not synced. Wait for contact sync after reconnecting, then try again.');
+      }
+      // USync pre-flight (LID mode only): abort on zero devices instead of
+      // sending a stanza the server will reject.
+      if (mode === 'lid') {
+        const pre = await preflightDevices(sock, viewers);
+        if (!pre.skipped && !pre.ok) {
+          throw new Error('WhatsApp could not find devices for the status audience (USync returned no devices). Not sent — try again after contacts sync.');
+        }
       }
 
       // @dnuzi/baileys documents sendStatus() for status stories.
       // Do not fall back to a fabricated self-JID or a normal chat send.
       // sent.key.id alone is NOT proof WhatsApp accepted it — wait for the
       // server ack for that id and only claim success on a clean ack.
-      const sent = await sock.sendStatus(payload, { statusJidList: viewers });
+      // Uniform LID addressing: addressing_mode 'lid' matches the LID
+      // audience and the meLid sender identity (fixes the live 400 mix).
+      const sendOpts = mode === 'lid'
+        ? { statusJidList: viewers, additionalAttributes: { addressing_mode: 'lid' } }
+        : { statusJidList: viewers };
+      const sent = await sock.sendStatus(payload, sendOpts);
       if (!sent?.key?.id) {
         throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
       }
