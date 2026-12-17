@@ -1841,14 +1841,28 @@ async function start() {
             const raw = contact?.id || contact?.jid;
             if (typeof raw !== 'string') continue;
             const jid = raw.replace(/:\\d+(?=@)/, '');
-            if (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) {
+            // Status audience entries must be direct WhatsApp user JIDs.
+            if (jid.endsWith('@s.whatsapp.net')) {
                 statusContacts.set(jid, { ...contact, id: jid });
+            }
+        }
+    };
+    const addStatusChats = (chats = []) => {
+        for (const chat of chats || []) {
+            const raw = chat?.id || chat?.jid;
+            if (typeof raw !== 'string') continue;
+            const jid = raw.replace(/:\\d+(?=@)/, '');
+            if (jid.endsWith('@s.whatsapp.net')) {
+                statusContacts.set(jid, { id: jid, name: chat?.name || chat?.subject || '' });
             }
         }
     };
     sock.ev.on('contacts.upsert', addStatusContacts);
     sock.ev.on('contacts.update', addStatusContacts);
-    sock.ev.on('messaging-history.set', ({ contacts = [] } = {}) => addStatusContacts(contacts));
+    sock.ev.on('messaging-history.set', ({ contacts = [], chats = [] } = {}) => {
+        addStatusContacts(contacts);
+        addStatusChats(chats);
+    });
 
 
     // If there is no session, the pair code for the config.js number is shown in the logs
@@ -1905,6 +1919,9 @@ async function start() {
             if (!m?.message) {
                 continue;
             }
+            // Direct conversations are another reliable source of recipient
+            // JIDs, even when the contacts sync event is absent.
+            addStatusContacts([{ id: m.key?.remoteJid }]);
             if (m.key?.remoteJid === 'status@broadcast') {
                 cacheStatus(m);
                 continue;
