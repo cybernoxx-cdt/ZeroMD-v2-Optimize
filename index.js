@@ -164,9 +164,18 @@ cleanCache();
 // fetch + sharp animated resize + generateWAMessage + waUploadToServer +
 // relayMessage (a full media upload) per command. Same shape alwaysoffline.js
 // already uses for its 👻 react.
-async function sendEmojiReaction(sock, jid, key, text = '✅') {
+// Instead of the same ✅ on every command, each success gets a random
+// beautiful emoji that matches it: the plugin's own set (reactEmojis),
+// otherwise a random pick from the global pool below.
+const REACTION_EMOJIS = ['✨', '💫', '🌟', '⭐', '🔥', '💖', '💎', '🚀', '🎉', '🎊', '💯', '🌈', '🫶', '🎯', '💚', '💙'];
+const pickReaction = (pool) => {
+    const list = Array.isArray(pool) && pool.length ? pool : REACTION_EMOJIS;
+    return list[Math.floor(Math.random() * list.length)];
+};
+const reactionPoolFor = (plugin) => plugin?.reactEmojis || null;
+async function sendEmojiReaction(sock, jid, key, pool) {
     try {
-        await sock.sendMessage(jid, { react: { text, key } });
+        await sock.sendMessage(jid, { react: { text: pickReaction(pool), key } });
     } catch {}
 }
 
@@ -1365,7 +1374,7 @@ async function executeCommand(sock, m) {
                 if (handled) {
                     // Reactions are cosmetic: one react stanza, never held up.
                     // Plugins that opt out never get one.
-                    if (!activePlugin.noStickerReaction) void sendEmojiReaction(sock, jid, m.key);
+                    if (!activePlugin.noStickerReaction) void sendEmojiReaction(sock, jid, m.key, reactionPoolFor(activePlugin));
                     return;
                 }
             } catch (error) {
@@ -1511,7 +1520,7 @@ async function executeCommand(sock, m) {
         } finally {
             // Plain ✅ react only — no sticker download/resize/upload.
             // Plugins that opt out never get a reaction.
-            if (!plugin?.noStickerReaction) void sendEmojiReaction(sock, jid, m.key);
+            if (!plugin?.noStickerReaction) void sendEmojiReaction(sock, jid, m.key, reactionPoolFor(plugin));
         }
         return;
     }

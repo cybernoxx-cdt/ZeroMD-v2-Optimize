@@ -43,6 +43,7 @@ export default {
   desc: 'Get a WhatsApp pairing code for a number (via the Shaviya session generator)',
   category: 'tools',
   ownerOnly: true,
+  reactEmojis: ['🔗', '✨'],
 
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;

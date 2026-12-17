@@ -11,6 +11,7 @@ export default {
     category: 'call',
     desc: 'Dial group members (separate 1:1 calls) with a media URL (owner only)',
     ownerOnly: true,
+    reactEmojis: ['📞', '🎙️'],
 
     async run(ctx) {
         const { jid, m, args = [], prefix, reply, isOwner } = ctx;

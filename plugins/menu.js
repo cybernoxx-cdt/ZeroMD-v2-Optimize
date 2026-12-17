@@ -189,6 +189,7 @@ export default {
   desc: 'Open the native categorized Zero MD menu',
   category: 'general',
   ownerOnly: false,
+  reactEmojis: ['📋', '✨', '🌟'],
 
   async run({ config, prefix, state, sock, jid, m, args = [], reply }) {
     const plugins = visiblePlugins(state.plugins);

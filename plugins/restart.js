@@ -9,7 +9,7 @@ export default {
     desc: 'Gracefully restart all bot sessions',
     category: 'owner',
     ownerOnly: true,
-    react: '🔄',
+    reactEmojis: ['🔄', '⚡'],
 
     async run({ sock, jid, m, isOwner }) {
         if (!isOwner) {

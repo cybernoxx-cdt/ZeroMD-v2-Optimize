@@ -5,6 +5,7 @@ export default {
     aliases: ['creator'],
     desc: 'Show owner contact and quick actions',
     ownerOnly: true,
+    reactEmojis: ['👑', '💎'],
 
     async run({ sock, jid, m, config, prefix }) {
         const number = String(config.number || '').replace(/[^0-9]/g, '');

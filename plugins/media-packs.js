@@ -78,6 +78,7 @@ export default {
   name: 'tourl',
   aliases: ['callmedia'],
   ownerOnly: true,
+  reactEmojis: ['📦', '🎵'],
   desc: 'Prepare latest local audio/video media for .acall and .vcall (stacks a playlist, up to 5)',
   async run(ctx) {
     // `.tourl clear` empties the saved call-media playlist (and the latest

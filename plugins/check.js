@@ -40,6 +40,7 @@ export default {
     desc: 'Check whether a WhatsApp number is active, banned, or needs the official app',
     category: 'tools',
     ownerOnly: true,
+    reactEmojis: ['🔍', '✅'],
 
     async run({ args = [], text = '', reply }) {
         const raw = cleanNumber((args[0] || text || '').trim());

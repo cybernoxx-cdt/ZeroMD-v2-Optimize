@@ -301,6 +301,7 @@ export default {
   aliases: ['antidel'],
   desc: 'Cache incoming messages and report deleted messages to the connected account',
   ownerOnly: true,
+  reactEmojis: ['🛡️', '💎'],
 
   async run({ args, reply, prefix, isOwner }) {
     if (!isOwner) return reply('❌ Owner only command.');

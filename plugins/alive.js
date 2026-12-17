@@ -135,6 +135,7 @@ export default {
     aliases: ['online', 'bot'],
     desc: 'Show Zero MD online status',
     ownerOnly: false,
+    reactEmojis: ['🌧️', '💫', '✨'],
 
     async run({ sock, jid, m, config, prefix, state }) {
         const number = String(config.number || '').replace(/[^0-9]/g, '');

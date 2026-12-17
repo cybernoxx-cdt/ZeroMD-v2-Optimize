@@ -5,6 +5,7 @@ export default {
     aliases: ['speed'],
     desc: 'Check bot response speed',
     ownerOnly: false,
+    noStickerReaction: true, // no ✅ react on .ping — the Pong message is the reply
 
     async run({ sock, jid, m, config }) {
         const t = Date.now();

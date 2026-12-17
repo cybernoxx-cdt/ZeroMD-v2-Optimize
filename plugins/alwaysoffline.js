@@ -178,6 +178,7 @@ export default {
     aliases: ['aoffline', 'offlinemode'],
     category: 'owner',
     ownerOnly: true,
+    reactEmojis: ['👻'],
     description: 'Always Offline / Invisible mode (MongoDB saved, default ON)',
     async run(ctx) {
         const { sock, args, reply, state, jid, m } = ctx;

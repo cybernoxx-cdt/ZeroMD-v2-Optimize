@@ -64,6 +64,7 @@ export default {
     aliases: ['uploadlink'],
     desc: 'Upload replied media to DNUZ and return a public URL',
     ownerOnly: true,
+    reactEmojis: ['🔗', '✨'],
 
     async run(ctx) {
         if (!KEY) return ctx.reply('❌ Add DNUZ_API_KEY to the hosting environment secrets.');
