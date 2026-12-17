@@ -1,109 +1,113 @@
-/**
- * Zero MD — WhatsApp Status Uploader
- * Command: .upstatus <direct-media-URL> | <caption>
- *
- * Supports JPG, JPEG, PNG, WEBP and MP4.
- * Uses the Dnuz Baileys sendStatus() API.
- *
- * Note: WhatsApp may still apply its own media compression. This plugin
- * does not resize or recompress the source media and does not invent an
- * undocumented "HD quality" option.
- */
+// Zero MD — reply-based WhatsApp Status uploader.
+// Reply to a photo/video (including image/video sent as a document), then use .ups [caption].
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
-const IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
-const VIDEO_EXTENSIONS = new Set([".mp4"]);
-const MAX_URL_LENGTH = 4096;
+const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 
-function parseMediaUrl(value) {
-  if (!value || value.length > MAX_URL_LENGTH) return null;
-
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
+function unwrap(message) {
+  let current = message || {};
+  for (let i = 0; i < 10; i++) {
+    const next = current.ephemeralMessage?.message ||
+      current.viewOnceMessageV2?.message ||
+      current.viewOnceMessage?.message ||
+      current.documentWithCaptionMessage?.message;
+    if (!next) break;
+    current = next;
   }
+  return current;
+}
 
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-
-  const pathname = url.pathname.toLowerCase();
-  const dot = pathname.lastIndexOf(".");
-  if (dot < 0) return null;
-
-  const extension = pathname.slice(dot);
-  if (IMAGE_EXTENSIONS.has(extension)) return { url: url.href, type: "image" };
-  if (VIDEO_EXTENSIONS.has(extension)) return { url: url.href, type: "video" };
+function getContext(message) {
+  const inner = unwrap(message);
+  for (const type of ['extendedTextMessage', 'imageMessage', 'videoMessage', 'documentMessage', 'audioMessage']) {
+    const context = inner?.[type]?.contextInfo;
+    if (context?.quotedMessage) return context;
+  }
   return null;
 }
 
-function splitInput(input) {
-  const separator = input.indexOf("|");
-  if (separator === -1) return { mediaUrl: input.trim(), caption: "" };
+function getMedia(message) {
+  const inner = unwrap(message);
+  if (inner.imageMessage) return { type: 'image', node: inner.imageMessage };
+  if (inner.videoMessage) return { type: 'video', node: inner.videoMessage };
+  if (inner.documentMessage) {
+    const node = inner.documentMessage;
+    const mime = String(node.mimetype || '').toLowerCase();
+    if (mime.startsWith('image/')) return { type: 'image', downloadType: 'document', node };
+    if (mime.startsWith('video/')) return { type: 'video', downloadType: 'document', node };
+  }
+  return null;
+}
 
-  return {
-    mediaUrl: input.slice(0, separator).trim(),
-    caption: input.slice(separator + 1).trim().slice(0, 500),
-  };
+async function download(node, type) {
+  if (!node?.url && !node?.directPath) throw new Error('Media download path not found. Please resend the media.');
+  const stream = await downloadContentFromMessage(node, type);
+  const chunks = [];
+  let total = 0;
+  for await (const part of stream) {
+    total += part.length;
+    if (total > MAX_MEDIA_BYTES) throw new Error('Media file exceeds the 100 MB limit.');
+    chunks.push(Buffer.from(part));
+  }
+  const buffer = Buffer.concat(chunks);
+  if (!buffer.length) throw new Error('Downloaded media is empty.');
+  return buffer;
+}
+
+function getViewers(sock) {
+  const source = sock.contacts || sock.store?.contacts || {};
+  const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
+  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
+  const jids = entries
+    .map(([jid, contact]) => contact?.id || jid)
+    .filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@'));
+  return [...new Set(jids)];
+}
+
+function titleFrom(args) {
+  return (Array.isArray(args) ? args.join(' ') : String(args || ''))
+    .replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
 
 export default {
-  name: "upstatus",
-  aliases: ["ups", "statusup"],
-  desc: "Upload an image or video URL to WhatsApp Status",
+  name: 'upstatus',
+  aliases: ['ups', 'statusup'],
+  desc: 'Upload a replied photo or video to WhatsApp Status',
   ownerOnly: true,
-
   async run(ctx) {
-    const { sock, reply } = ctx;
-    const input = String(ctx.text || (ctx.args || []).join(" ") || "").trim();
+    const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;
+    if (!isOwner && !isSudo) return reply('❌ Owner only.');
+    if (!sock || typeof sock.sendStatus !== 'function') return reply('❌ This Baileys connection does not support sendStatus().');
 
-    if (!input) {
-      return reply(
-        "📤 *WHATSAPP STATUS UPLOADER*\n\n" +
-        "Usage:\n.upstatus MEDIA_URL | Caption\n\n" +
-        "Supported formats: JPG, JPEG, PNG, WEBP, MP4\n\n" +
-        "Example:\n.upstatus https://example.com/photo.jpg | Good morning 🌞"
-      );
-    }
-
-    if (!sock || typeof sock.sendStatus !== "function") {
-      return reply(
-        "❌ This Baileys connection does not expose sendStatus(). " +
-        "Please check that the bot is running with the configured @dnuzi/baileys version."
-      );
-    }
-
-    const { mediaUrl, caption } = splitInput(input);
-    const media = parseMediaUrl(mediaUrl);
-
+    const context = getContext(m?.message);
+    const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
     if (!media) {
-      return reply(
-        "❌ Invalid media URL or unsupported format.\n" +
-        "Use a direct HTTP(S) link ending in .jpg, .jpeg, .png, .webp or .mp4."
-      );
+      return reply('📤 *WHATSAPP STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා .ups යවන්න. Caption එකක් අවශ්‍ය නම් command එකට පසුව ලියන්න.\n\nExamples:\n.ups My New Photo\n.ups Night Vibes 🌙\n\nPhoto/video එක document විදිහට එව්වත් support කරනවා.');
     }
 
+    const title = titleFrom(args);
     try {
-      await reply("⏳ *Uploading WhatsApp Status…*");
+      await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
+      const buffer = await download(media.node, media.downloadType || media.type);
+      const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
+      const payload = media.type === 'image'
+        ? { image: buffer, mimetype: mime, ...(title ? { caption: title } : {}) }
+        : { video: buffer, mimetype: mime, gifPlayback: false, ...(title ? { caption: title } : {}) };
 
-      const payload = media.type === "image"
-        ? { image: { url: media.url }, ...(caption ? { caption } : {}) }
-        : { video: { url: media.url }, ...(caption ? { caption } : {}) };
+      const viewers = getViewers(sock);
+      if (!viewers.length) throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
 
-      await sock.sendStatus(payload);
+      const sent = await sock.sendStatus(payload, { statusJidList: viewers });
+      if (!sent?.key?.id) throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
 
-      return reply(
-        "✅ *WhatsApp Status submitted successfully*\n\n" +
-        "• Type: " + (media.type === "image" ? "Image" : "Video") + "\n" +
-        "• Caption: " + (caption || "None") + "\n" +
-        "• Source media was not resized or recompressed by this plugin.\n\n" +
-        "Note: WhatsApp may apply its own compression."
-      );
+      await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
+      return reply('✅ *WhatsApp Status Uploaded*' +
+        (title ? '\n📝 *Caption:* ' + title : '') +
+        '\n📁 *Type:* ' + (media.type === 'image' ? 'Photo' : 'Video') +
+        '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
-      console.error("[UPSTATUS]", error);
-      return reply(
-        "❌ *Status upload failed*\n" +
-        String(error?.message || error || "Unknown error").slice(0, 500)
-      );
+      await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
+      return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
     }
   },
 };
