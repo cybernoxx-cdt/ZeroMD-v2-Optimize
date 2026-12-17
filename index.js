@@ -1790,12 +1790,20 @@ async function start() {
         logger,
         mediaCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // Kurosaki has no Browsers.android() (only ubuntu/macOS/baileys/windows/
-        // appropriate) — macOS is the library default. NOTE: the old Android-class
-        // identity was chosen because WhatsApp withholds view-once media from
-        // web-class devices (Nov 2026); whether macOS-class still receives
-        // view-once media is a LIVE-TEST item for .vv / AntiVV.
-        browser: B.Browsers.macOS('Chrome'),
+        // Kurosaki has no Browsers.android() (only ubuntu/macOS/baileys/
+        // windows/appropriate) — but the browser option is just a
+        // [platform, browser, version] tuple: socket.js builds the
+        // companion platform id + client string from it, with no
+        // validation against the Browsers object. Android is the class
+        // that RECEIVES view-once media: WhatsApp withholds view-once
+        // media from web/desktop-class devices (macOS/Windows/Ubuntu),
+        // which is why AntiVV/.vv never saw any media to capture (the
+        // live test answered the old NOTE: macOS does NOT receive it).
+        // The v2 session was originally paired under Android (Dnuz era)
+        // and survived the Android→macOS change live, so the reverse
+        // change is safe. If the bot fails to connect after this, revert
+        // to B.Browsers.macOS('Chrome').
+        browser: ['Android', 'Chrome', '11'],
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,

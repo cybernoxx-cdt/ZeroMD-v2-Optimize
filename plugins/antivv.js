@@ -106,6 +106,14 @@ function mediaOf(content) {
 
 async function downloadMedia(node, type) {
     if (!node?.mediaKey || (typeof node.mediaKey === 'string' && !node.mediaKey.length)) {
+        // The server withheld the media (view-once is not delivered to
+        // this device class). Log it (rate-limited) instead of failing
+        // fully silent, so the run log shows WHY nothing was captured.
+        const now = Date.now();
+        if (now - (downloadMedia._lastNoKeyLog || 0) > 60000) {
+            downloadMedia._lastNoKeyLog = now;
+            console.log('[ANTIVV] View-once arrived but the server sent no media key (media withheld for this device class).');
+        }
         throw Object.assign(new Error('No media key'), { silent: true });
     }
     if (!node?.url && !node?.directPath) throw new Error('No media download path');
@@ -235,26 +243,40 @@ const vvCommand = {
     category: 'owner',
     ownerOnly: true,
     reactEmojis: ['👁️', '✨'],
+    // Emoji reply ONLY: no text message ever leaves this command — the
+    // result is a single react on the invoking message (👁️ = recovered
+    // to your inbox, ❌ = could not recover). The dispatcher must not
+    // add a second (random-pool) react on top of it.
+    noStickerReaction: true,
 
     async run(ctx) {
-        const { sock, reply, prefix } = ctx;
+        const { sock, jid, m } = ctx;
+        const react = (emoji) => sock.sendMessage(jid, { react: { text: emoji, key: m.key } }).catch(() => {});
         const source = quotedViewOnceOf(ctx);
         if (!source) {
-            return reply('❌ Reply to a view-once message with ' + prefix + 'vv');
+            await react('❌');
+            return;
         }
         const content = unwrapMessage(source.message);
         const media = mediaOf(content);
-        if (!media) return reply('❌ No view-once media found in that message.');
+        if (!media) {
+            await react('❌');
+            return;
+        }
         try {
             const buffer = await downloadMedia(media.node, media.type);
             const sent = await forwardViewOnce(sock, source, media, buffer);
-            if (!sent) return reply('❌ Could not determine your inbox. Reconnect the session and try again.');
-            // Success is silent in the invoking chat (react only) — the
-            // recovered media went to the connected-number inbox.
+            if (!sent) {
+                await react('❌');
+                return;
+            }
+            // Success: emoji react only — the recovered media went to the
+            // connected-number inbox, nothing is sent to the invoking chat.
+            await react('👁️');
             return;
         } catch (error) {
-            return reply('❌ View-once recovery failed: ' + (error?.message || 'Unknown error') +
-                '\nThe message may have expired or already been opened.');
+            await react('❌');
+            return;
         }
     },
 };

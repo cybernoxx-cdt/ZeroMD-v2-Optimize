@@ -1,6 +1,6 @@
 // GOD VOIP MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
-import { downloadContentFromMessage, generateWAMessage } from 'kurosaki-baileys';
+import { downloadContentFromMessage } from 'kurosaki-baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
@@ -201,26 +201,39 @@ export default {
         throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
       }
 
-      // Kurosaki has NO sock.sendStatus — hand-roll the status send the way
-      // Baileys does it internally: generateWAMessage('status@broadcast')
-      // builds + uploads the media, then relayMessage fans it out to the
-      // audience. addressing_mode 'lid' (384ddc2 logic): on LID-migrated
-      // accounts a LID sender identity + PN participants + no addressing_mode
-      // is rejected with server ack error 400. relayMessage throws if
-      // statusJidList is empty — guarded above by the viewers.length check.
+      // THE BAILEYS WAY (full): sock.sendMessage('status@broadcast',
+      // payload, { statusJidList }) — the library's own public path.
+      // The old hand-rolled generateWAMessage + relayMessage skipped
+      // the socket's own identity handling: it passed userJid but NO
+      // meLid and NO addressingMode, so on a LID-migrated account the
+      // built status carried a PN sender identity while the stanza
+      // claimed addressing_mode 'lid' — the server rejects that mix
+      // with 479. sendMessage builds the message with the socket's
+      // userJid + meLid + addressingMode, and relayMessage fans it out
+      // to statusJidList (groupData.addressingMode || 'lid').
+      //
+      // USync pre-flight (§6 logic, missing from the Kurosaki rebuild):
+      // verify the audience actually has devices BEFORE sending. Zero
+      // devices = the fan-out collapses to self-only and the server
+      // 479s — abort with a clear message instead of a doomed stanza.
+      // A pre-flight QUERY failure is best-effort: proceed and let the
+      // ack waiter be the verdict.
+      let deviceCount = -1;
+      try {
+        const devices = await sock.getUSyncDevices(viewers, true, false);
+        deviceCount = Array.isArray(devices) ? devices.length : 0;
+      } catch (e) {
+        console.log('[UPSTATUS] USync pre-flight failed (proceeding, ack will decide):', e?.message || e);
+      }
+      if (deviceCount === 0) {
+        throw new Error('No devices found for your contacts (USync returned none). WhatsApp would reject the status (479). Let contacts finish syncing, then retry.');
+      }
       const ackWaiter = createAckWaiter(sock);
       let sent;
       try {
-        const fullMsg = await generateWAMessage('status@broadcast', payload, {
-          userJid: sock.user?.id,
-          upload: sock.waUploadToServer,
-        });
-        await sock.relayMessage('status@broadcast', fullMsg.message, {
-          messageId: fullMsg.key.id,
+        sent = await sock.sendMessage('status@broadcast', payload, {
           statusJidList: viewers,
-          additionalAttributes: { addressing_mode: 'lid' },
         });
-        sent = fullMsg;
       } catch (sendError) {
         ackWaiter.cancel();
         throw sendError;
