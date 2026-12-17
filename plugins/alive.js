@@ -10,7 +10,8 @@
 // image is unavailable, and the voice note is still optional (its failure
 // never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
-import { sendReply } from '../lib/reply.js';
+import { Button } from 'kurosaki-baileys';
+import { sendReply, sendButton } from '../lib/reply.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 
@@ -157,30 +158,30 @@ export default {
             config.texts.footer,
         ].join('\n');
 
-        const nativeFlow = [
-            ...(number ? [{ text: '📋 Copy Owner Number', copy: `+${number}` }] : []),
-            ...(waLink ? [{ text: '💬 Open WhatsApp', url: waLink }] : []),
-            { text: '🏓 Ping Test', id: `${prefix}ping` },
-            { text: '📜 Command Menu', id: `${prefix}menu` },
-        ];
-
         // Warm the cache (first call only; later calls return instantly).
         // Image + audio are fetched in parallel, so the cold call costs
         // max(image, audio + convert) instead of the sum of both.
         await warmupAssets();
 
-        const card = {
-            ...(cachedImage ? { image: cachedImage, caption } : { text: caption }),
-            nativeFlow,
-        };
+        // Kurosaki Button builder — the Dnuz-style `{ image, caption,
+        // nativeFlow }` sendMessage shape does NOT exist in Kurosaki:
+        // sendMessage silently drops the nativeFlow, so the card arrived
+        // as image + text with NO buttons (reported live 2026-12-17).
+        // The Button builder (addCopy/addUrl/addReply) is the only path
+        // that renders buttons — same as the connect notice + menu card.
         try {
-            await sendReply(sock, jid, card, m);
+            const btn = new Button(sock)
+                .setBody(caption)
+                .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
+            if (cachedImage) btn.setImage(cachedImage);
+            if (number) btn.addCopy('📋 Copy Owner Number', `+${number}`);
+            if (waLink) btn.addUrl('💬 Open WhatsApp', waLink);
+            btn.addReply('🏓 Ping Test', `${prefix}ping`);
+            btn.addReply('📜 Command Menu', `${prefix}menu`);
+            await sendButton(btn, jid, m);
         } catch (error) {
-            console.warn('[ALIVE CARD] Interactive card failed; sending text fallback:', error?.message || error);
-            await sendReply(sock, jid, {
-                text: caption,
-                nativeFlow,
-            }, m);
+            console.warn('[ALIVE CARD] Button card failed; sending text fallback:', error?.message || error);
+            await sendReply(sock, jid, { text: caption }, m);
         }
 
         // Voice note is an optional second message, sent from the cached
