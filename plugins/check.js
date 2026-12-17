@@ -1,14 +1,15 @@
 // .check — WhatsApp number status via the registration endpoint.
 // Kurosaki has no checkStatusWA, so the check is implemented in
-// lib/check-status.js (ported from Dnuz's checkStatusWA — same protocol,
-// same endpoints). This is the registration-endpoint ground truth (the same
-// source the old .check used): it asks WhatsApp's own registration service
-// whether the number exists, is banned, or needs the official client, and —
-// for a banned number — returns the ban appeal status. No socket is needed;
-// the check runs standalone against the endpoint. No other ban-check
-// mechanism is used. Owner-only: the result (ban type / appeal state) is
-// the owner's own diagnostic tool, and the endpoint is rate-limited, so it
-// must never be callable by strangers.
+// lib/check-status.js (registration endpoint only — the Kurosaki way,
+// no Dnuz code, no GraphQL lookup). This is the registration-endpoint
+// ground truth: it asks WhatsApp's own registration service whether the
+// number exists, is banned, or needs the official client. No socket is
+// needed; the check runs standalone against the endpoint. No other
+// ban-check mechanism is used. Owner-only: the result is the owner's own
+// diagnostic tool, and the endpoint is rate-limited, so it must never be
+// callable by strangers. NOTE: for a banned number the ban DATE and
+// appeal STATUS are not available (the GraphQL lookup was removed) —
+// only the banned verdict + violation type are reported.
 //
 // NOTE: the appealToken returned by the endpoint is NEVER sent to the chat
 // (it is a credential-like token). Only the ban facts are reported.
@@ -76,8 +77,10 @@ export default {
             lines.push('', '✅ *Status: ACTIVE*', 'This number is registered on WhatsApp and is not banned.');
         } else if (result?.status === 'banned') {
             const info = result.banInfo || {};
-            const banType = String(info.banType || '').toLowerCase() === 'permanent' ? 'PERMANENT' : 'TEMPORARY';
+            const rawBanType = String(info.banType || '').toLowerCase();
+            const banType = rawBanType === 'permanent' ? 'PERMANENT' : rawBanType === 'temporary' ? 'TEMPORARY' : 'UNKNOWN';
             lines.push('', '🚫 *Status: BANNED*', `*Ban type:* \`${banType}\``);
+            if (banType === 'UNKNOWN') lines.push('*Ban date / appeal detail:* `not available for this check`');
             if (info.violationType) lines.push(`*Violation:* \`${info.violationType}\``);
             if (info.appealStatus) lines.push(`*Appeal status:* \`${info.appealStatus}\``);
             const banDate = formatBanDate(info.banDate);
