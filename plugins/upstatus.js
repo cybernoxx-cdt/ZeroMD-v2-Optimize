@@ -1,6 +1,7 @@
 // GOD VOIP MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
-import { downloadContentFromMessage } from 'kurosaki-baileys';
+// Or post a text status: .upstatus Your text here (no reply needed)
+import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
@@ -35,16 +36,16 @@ function getMedia(message) {
   return null;
 }
 async function download(node, type) {
-  if (!node?.url && !node?.directPath) throw new Error('Media download path එක හමු වුණේ නැහැ.');
+  if (!node?.url && !node?.directPath) throw new Error('No media download path found.');
   const stream = await downloadContentFromMessage(node, type);
   const chunks = []; let total = 0;
   for await (const part of stream) {
     total += part.length;
-    if (total > MAX_MEDIA_BYTES) throw new Error('Media file එක 100 MB සීමාව ඉක්මවා ඇත.');
+    if (total > MAX_MEDIA_BYTES) throw new Error('Media file exceeds the 100 MB limit.');
     chunks.push(Buffer.from(part));
   }
   const buffer = Buffer.concat(chunks);
-  if (!buffer.length) throw new Error('Media file එක හිස්.');
+  if (!buffer.length) throw new Error('Media file is empty.');
   return buffer;
 }
 // After a clean server ack, verify the status ACTUALLY published: the
@@ -68,8 +69,8 @@ export async function waitForStatusEcho(getCachedStatus, messageId, timeoutMs = 
 }
 // Build the audience from the synced contacts cache. Prefer the LID when
 // WhatsApp supplied one, otherwise the PN JID. The audience is passed to
-// relayMessage as statusJidList (see the send block below); the sender's
-// own IDs are excluded.
+// sock.sendStatus as the recipient JID list (see the send block below);
+// the sender's own IDs are excluded.
 //
 // OWNER FIX (2026-12-17): the status published (other numbers could see
 // it) but the OWNER (94707085822) could not see it in his Updates tab.
@@ -223,37 +224,40 @@ export default {
     if (!isOwner && !isSudo) return reply('❌ Owner only.');
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා title එකත් එක්ක command එක යවන්න.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files document විදිහට එව්වත් support කරනවා.');
-    if (media.type === 'document') return reply('❌ මේ document එක image/video එකක් නෙවෙයි. PDF හෝ වෙනත් document එකක් photo/video status එකක් විදිහට upload කරන්න බැහැ.');
     const title = titleFrom(args);
+    // Text status: no quoted media, but text was given — post it as a text status.
+    const isTextStatus = !media && !!title;
+    if (!media && !isTextStatus) return reply('📤 *HD STATUS UPLOADER*\n\nReply to a photo/video with a title, or send text with the command for a text status.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nDocuments sent as image/video are also supported.');
+    if (media?.type === 'document') return reply('❌ This document is not an image or video. A PDF or other document cannot be uploaded as a photo/video status.');
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
-      const buffer = await download(media.node, media.downloadType || media.type);
-      const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
-      const caption = title ? { caption: title } : {};
-      const payload = media.type === 'image'
-        ? { image: buffer, mimetype: mime, ...caption }
-        : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
+      // supunfernando-vip-baileys sendStatus(content, recipientJids, options):
+      // content is the message content object ({ image, video, text, caption, ... });
+      // the recipient JID list IS the audience (passed through as statusJidList).
+      // options.audience === 'close_friends' adds statusAudienceMetadata; there is
+      // no other audience option — the JID list decides who sees it.
+      let payload;
+      let label;
+      if (isTextStatus) {
+        payload = { text: title };
+        label = 'Text';
+      } else {
+        const buffer = await download(media.node, media.downloadType || media.type);
+        const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
+        const caption = title ? { caption: title } : {};
+        payload = media.type === 'image'
+          ? { image: buffer, mimetype: mime, ...caption }
+          : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
+        label = media.type === 'image' ? 'HD Photo' : 'HD Video';
+      }
       const viewers = resolveStatusJidList(sock, ctx.config?.number);
       if (!viewers.length) {
         throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
       }
 
-      // THE BAILEYS WAY (full): sock.sendMessage('status@broadcast',
-      // payload, { statusJidList }) — the library's own public path.
-      // The old hand-rolled generateWAMessage + relayMessage skipped
-      // the socket's own identity handling: it passed userJid but NO
-      // meLid and NO addressingMode, so on a LID-migrated account the
-      // built status carried a PN sender identity while the stanza
-      // claimed addressing_mode 'lid' — the server rejects that mix
-      // with 479. sendMessage builds the message with the socket's
-      // userJid + meLid + addressingMode, and relayMessage fans it out
-      // to statusJidList (groupData.addressingMode || 'lid').
-      //
-      // USync pre-flight (§6 logic, missing from the Kurosaki rebuild):
-      // verify the audience actually has devices BEFORE sending. Zero
-      // devices = the fan-out collapses to self-only and the server
-      // 479s — abort with a clear message instead of a doomed stanza.
+      // USync pre-flight: verify the audience actually has devices BEFORE
+      // sending. Zero devices = the fan-out collapses to self-only and the
+      // server 479s — abort with a clear message instead of a doomed stanza.
       // A pre-flight QUERY failure is best-effort: proceed and let the
       // ack waiter be the verdict.
       let deviceCount = -1;
@@ -269,9 +273,10 @@ export default {
       const ackWaiter = createAckWaiter(sock);
       let sent;
       try {
-        sent = await sock.sendMessage('status@broadcast', payload, {
-          statusJidList: viewers,
-        });
+        // sock.sendStatus delegates to sendMessage('status@broadcast',
+        // payload, { statusJidList: viewers }) with the socket's own
+        // userJid + meLid + addressingMode handling intact.
+        sent = await sock.sendStatus(payload, viewers);
       } catch (sendError) {
         ackWaiter.cancel();
         throw sendError;
@@ -296,7 +301,7 @@ export default {
         throw new Error('WhatsApp accepted the status but it did not appear back in the feed within 30s — publication not confirmed. Check your Status tab; if it is missing, the audience did not resolve on WhatsApp\u2019s side. Not reported as uploaded.');
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
+      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + label + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));

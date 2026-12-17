@@ -1,15 +1,15 @@
 // .check — WhatsApp number status via the registration endpoint.
-// Kurosaki has no checkStatusWA, so the check is implemented in
-// lib/check-status.js (registration endpoint only — the Kurosaki way,
-// no Dnuz code, no GraphQL lookup). This is the registration-endpoint
-// ground truth: it asks WhatsApp's own registration service whether the
-// number exists, is banned, or needs the official client. No socket is
-// needed; the check runs standalone against the endpoint. No other
-// ban-check mechanism is used. Owner-only: the result is the owner's own
-// diagnostic tool, and the endpoint is rate-limited, so it must never be
-// callable by strangers. NOTE: for a banned number the ban DATE and
-// appeal STATUS are not available (the GraphQL lookup was removed) —
-// only the banned verdict + violation type are reported.
+// The check is implemented in lib/check-status.js (registration endpoint
+// only, using supunfernando-vip-baileys' exported mobileRegisterExists /
+// parsePhoneNumberParts — no GraphQL lookup). This is the
+// registration-endpoint ground truth: it asks WhatsApp's own registration
+// service whether the number exists, is banned, or needs the official
+// client. No socket is needed; the check runs standalone against the
+// endpoint. No other ban-check mechanism is used. Owner-only: the result
+// is the owner's own diagnostic tool, and the endpoint is rate-limited,
+// so it must never be callable by strangers. NOTE: for a banned number
+// the ban DATE and appeal STATUS are not available (the GraphQL lookup
+// was removed) — only the banned verdict + violation type are reported.
 //
 // NOTE: the appealToken returned by the endpoint is NEVER sent to the chat
 // (it is a credential-like token). Only the ban facts are reported.

@@ -8,19 +8,19 @@
 //   command; this file adds it so the manual flow exists alongside the
 //   automatic one).
 //
-// Recovery reuses the established view-once path: unwrap the
-// viewOnceMessage(V2) wrapper, take the inner image/video/audio node,
-// and download it with downloadContentFromMessage (the same call
-// antidelete.js uses for cached media). Live upsert messages still carry
-// their mediaKey; quoted view-once messages do NOT (WhatsApp strips it),
-// so .vv reads the original from the bot's message cache first.
+// Recovery uses the library's view-once path first: the arrival cache
+// (sock.getViewOnce) and sock.downloadViewOnce, with a direct
+// downloadContentFromMessage fallback on the inner media node. Live
+// upsert messages still carry their mediaKey; quoted view-once messages
+// do NOT (WhatsApp strips it), so .vv reads the original from the bot's
+// message cache first.
 //
 // WIRING NOTE: index.js must call registerAntiVVHook(sock) once per
 // socket (next to the alwaysoffline hook in the connection 'open'
 // handler) for automatic capture to run. `.antivv on` also registers the
 // hook on the current socket as a safety net, exactly like alwaysoffline.
 import mongoose from 'mongoose';
-import { downloadContentFromMessage } from 'kurosaki-baileys';
+import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
@@ -104,6 +104,53 @@ function mediaOf(content) {
     return null;
 }
 
+// Library view-once cache (supunfernando-vip-baileys): the socket captures
+// view-once media as it arrives when the viewOnceCache socket option is
+// set (index.js). sock.getViewOnce(messageId) returns the cached entry
+// { key, mediaType, mimetype, caption, buffer, capturedAt } or undefined
+// (cache disabled, entry expired after ~5 min, or media withheld).
+// Returns a { type, node, buffer } triple in the shape forwardViewOnce
+// expects, or null when there is no usable cache entry.
+function cachedViewOnce(sock, messageId) {
+    if (!sock || typeof sock.getViewOnce !== 'function' || !messageId) return null;
+    let entry = null;
+    try { entry = sock.getViewOnce(messageId); } catch { return null; }
+    if (!entry?.buffer?.length) return null;
+    const type = entry.mediaType === 'image' || entry.mediaType === 'video' || entry.mediaType === 'audio'
+        ? entry.mediaType : null;
+    if (!type) return null;
+    return {
+        type,
+        node: { caption: entry.caption || '', mimetype: entry.mimetype || '', gifPlayback: false, ptt: false },
+        buffer: Buffer.from(entry.buffer),
+    };
+}
+
+// Download a view-once message, best path first:
+//   1. the library's arrival cache via sock.getViewOnce (no download needed);
+//   2. sock.downloadViewOnce(fullMessage, 'buffer') — the library's own
+//      path, which re-uploads/requests the media if the key is missing;
+//   3. direct downloadContentFromMessage on the inner media node (works
+//      only when the node still carries a mediaKey + url/directPath).
+// Throws when all paths fail; the caller decides the user-facing result.
+async function downloadViewOnceBuffer(sock, message, media) {
+    const cached = cachedViewOnce(sock, message?.key?.id);
+    if (cached) return cached;
+    if (sock && typeof sock.downloadViewOnce === 'function' && message?.message) {
+        try {
+            const buffer = await sock.downloadViewOnce(message, 'buffer');
+            if (buffer?.length) {
+                if (Buffer.byteLength(buffer) > MAX_MEDIA_BYTES) throw new Error('Media exceeds the 64 MB AntiVV limit');
+                return { type: media.type, node: media.node, buffer: Buffer.from(buffer) };
+            }
+        } catch (error) {
+            console.log('[ANTIVV] downloadViewOnce failed, falling back to direct download:', error?.message || error);
+        }
+    }
+    const buffer = await downloadMedia(media.node, media.type);
+    return { type: media.type, node: media.node, buffer };
+}
+
 async function downloadMedia(node, type) {
     if (!node?.mediaKey || (typeof node.mediaKey === 'string' && !node.mediaKey.length)) {
         // The server withheld the media (view-once is not delivered to
@@ -172,8 +219,8 @@ export async function captureViewOnce(sock, message) {
     const media = mediaOf(content);
     if (!media) return false;
     try {
-        const buffer = await downloadMedia(media.node, media.type);
-        const sent = await forwardViewOnce(sock, message, media, buffer);
+        const recovered = await downloadViewOnceBuffer(sock, message, media);
+        const sent = await forwardViewOnce(sock, message, recovered, recovered.buffer);
         if (sent) console.log('[ANTIVV] View-once captured from ' + jidNumber(senderOf(message, sock)));
         return sent;
     } catch (error) {
@@ -264,8 +311,11 @@ const vvCommand = {
             return;
         }
         try {
-            const buffer = await downloadMedia(media.node, media.type);
-            const sent = await forwardViewOnce(sock, source, media, buffer);
+            // The cached original is a full WAMessage, so the library's
+            // downloadViewOnce can use it directly; the arrival cache
+            // (getViewOnce) is tried first inside downloadViewOnceBuffer.
+            const recovered = await downloadViewOnceBuffer(sock, source, media);
+            const sent = await forwardViewOnce(sock, source, recovered, recovered.buffer);
             if (!sent) {
                 await react('❌');
                 return;
