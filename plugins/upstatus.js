@@ -66,7 +66,20 @@ export async function waitForStatusEcho(getCachedStatus, messageId, timeoutMs = 
   }
   return false;
 }
-function resolveStatusJidList(sock) {
+// Build the audience from the synced contacts cache. Prefer the LID when
+// WhatsApp supplied one, otherwise the PN JID. The audience is passed to
+// relayMessage as statusJidList (see the send block below); the sender's
+// own IDs are excluded.
+//
+// OWNER FIX (2026-12-17): the status published (other numbers could see
+// it) but the OWNER (94707085822) could not see it in his Updates tab.
+// Root cause: the owner is in the audience only as his LID (the
+// LID-preference above), and that LID does not resolve back to him
+// server-side, so the status is never delivered to his phone. Always
+// include the owner as a PN too — the PN is the identity his phone
+// actually uses, so he is guaranteed to see his own status. Exported
+// for the integration test.
+export function resolveStatusJidList(sock, ownerPn) {
   const sources = [sock.contacts, sock.store?.contacts].filter(Boolean);
   const entries = [];
   for (const source of sources) {
@@ -105,6 +118,16 @@ function resolveStatusJidList(sock) {
     if (!jid) continue;
     if (ownIds.has(jid.split('@')[0])) continue;
     viewers.add(jid);
+  }
+
+  // The owner must always see his own status: add his PN explicitly.
+  // (His LID may already be in the list; the PN is the fallback his
+  // phone actually resolves. If the mixed audience ever 479s, the ack
+  // waiter below reports it and this line is the first suspect.)
+  const ownerDigits = String(ownerPn || '').replace(/[^0-9]/g, '');
+  if (ownerDigits) {
+    const ownerJid = ownerDigits + '@s.whatsapp.net';
+    if (!ownIds.has(ownerDigits)) viewers.add(ownerJid);
   }
   return [...viewers];
 }
@@ -211,7 +234,7 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = resolveStatusJidList(sock);
+      const viewers = resolveStatusJidList(sock, ctx.config?.number);
       if (!viewers.length) {
         throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
       }
