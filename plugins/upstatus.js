@@ -78,33 +78,7 @@ function getViewers(sock) {
   return [...jids];
 }
 
-async function waitForViewers(sock, timeoutMs = 20000) {
-  const current = getViewers(sock);
-  if (current.length) return current;
-  if (!sock.ev?.on) return [];
 
-  return new Promise(resolve => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      const viewers = getViewers(sock);
-      if (!viewers.length) return;
-      settled = true;
-      clearTimeout(timer);
-      for (const event of events) sock.ev.off?.(event, check);
-      resolve(viewers);
-    };
-    const check = () => finish();
-    const events = ['contacts.upsert', 'contacts.update', 'messaging-history.set'];
-    for (const event of events) sock.ev.on(event, check);
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      for (const event of events) sock.ev.off?.(event, check);
-      resolve(getViewers(sock));
-    }, timeoutMs);
-  });
-}
 
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || ''))
@@ -136,11 +110,12 @@ export default {
         ? { image: buffer, mimetype: mime, ...(title ? { caption: title } : {}) }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...(title ? { caption: title } : {}) };
 
-      // Contact/history sync can arrive after the socket opens. Wait briefly
-      // for the live contact cache to populate instead of failing immediately.
-      const viewers = await waitForViewers(sock);
+      // Use the JID list accumulated from synced contacts, chats, and
+      // direct message activity. Do not block status upload waiting for
+      // a contacts-sync event that may never be emitted by this socket.
+      const viewers = getViewers(sock);
       if (!viewers.length) {
-        throw new Error('No WhatsApp contacts were received after waiting for contact sync. Reconnect the linked device, allow WhatsApp to finish syncing, then retry.');
+        throw new Error('No recipient JIDs are available yet. Open or receive a direct chat with your WhatsApp contacts, then retry.');
       }
 
       const sent = await sock.sendStatus(payload, { statusJidList: viewers });
