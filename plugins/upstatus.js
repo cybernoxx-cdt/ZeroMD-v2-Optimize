@@ -55,13 +55,51 @@ async function download(node, type) {
 }
 
 function getViewers(sock) {
-  const source = sock.contacts || sock.store?.contacts || {};
-  const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
-  const jids = entries
-    .map(([jid, contact]) => contact?.id || jid)
-    .filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@'));
+  const sources = [sock.contacts, sock.store?.contacts, sock.contactStore].filter(Boolean);
+  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0].replace(/:\\d+$/, '');
+  const jids = [];
+
+  for (const source of sources) {
+    const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
+    for (const [key, contact] of entries) {
+      const raw = contact?.id || contact?.jid || key;
+      if (typeof raw !== 'string') continue;
+      const jid = raw.replace(/:\\d+(?=@)/, '');
+      if (jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@')) {
+        jids.push(jid);
+      }
+    }
+  }
+
   return [...new Set(jids)];
+}
+
+async function waitForViewers(sock, timeoutMs = 20000) {
+  const current = getViewers(sock);
+  if (current.length) return current;
+  if (!sock.ev?.on) return [];
+
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      const viewers = getViewers(sock);
+      if (!viewers.length) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const event of events) sock.ev.off?.(event, check);
+      resolve(viewers);
+    };
+    const check = () => finish();
+    const events = ['contacts.upsert', 'contacts.update', 'messaging-history.set'];
+    for (const event of events) sock.ev.on(event, check);
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      for (const event of events) sock.ev.off?.(event, check);
+      resolve(getViewers(sock));
+    }, timeoutMs);
+  });
 }
 
 function titleFrom(args) {
@@ -94,8 +132,12 @@ export default {
         ? { image: buffer, mimetype: mime, ...(title ? { caption: title } : {}) }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...(title ? { caption: title } : {}) };
 
-      const viewers = getViewers(sock);
-      if (!viewers.length) throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
+      // Contact/history sync can arrive after the socket opens. Wait briefly
+      // for the live contact cache to populate instead of failing immediately.
+      const viewers = await waitForViewers(sock);
+      if (!viewers.length) {
+        throw new Error('No WhatsApp contacts were received after waiting for contact sync. Reconnect the linked device, allow WhatsApp to finish syncing, then retry.');
+      }
 
       const sent = await sock.sendStatus(payload, { statusJidList: viewers });
       if (!sent?.key?.id) throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
