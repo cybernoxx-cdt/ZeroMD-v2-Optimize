@@ -260,7 +260,7 @@ let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 // Connect notice delivery. Use Dnuz Baileys' native sendMessage payload
 // (same API shape used by the working menu card), not the legacy B.Button
 // wrapper. Download the image first so Baileys never has to fetch a remote URL.
-const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\\n\\n✅ Bot is now online and ready!\\n\\n🤖 Version: v2.0.0 • Optimized\\n📡 Engine: Dnuz Baileys\\n🎙️ VoIP Calls: Ready\\n⚡ Response: Ultra Fast\\n\\n📋 Tap MENU below to begin';
+const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin';
 const CONNECT_FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 async function sendConnectNotice(sock, selfJid) {
     let imageBuffer = null;
@@ -304,7 +304,7 @@ async function sendConnectNotice(sock, selfJid) {
             await sock.sendMessage(selfJid, {
                 image: imageBuffer,
                 mimetype: 'image/jpeg',
-                caption: CONNECT_BODY + '\\n\\n' + CONNECT_FOOTER,
+                caption: CONNECT_BODY + '\n\n' + CONNECT_FOOTER,
             });
             return true;
         } catch (error) {
@@ -313,7 +313,7 @@ async function sendConnectNotice(sock, selfJid) {
     }
 
     try {
-        await sock.sendMessage(selfJid, { text: CONNECT_BODY + '\\n\\n' + CONNECT_FOOTER });
+        await sock.sendMessage(selfJid, { text: CONNECT_BODY + '\n\n' + CONNECT_FOOTER });
         return true;
     } catch (error) {
         console.log('[CONNECT] Notice delivery failed:', error?.message || error);
