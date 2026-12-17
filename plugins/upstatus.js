@@ -47,10 +47,25 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-// Build the audience from the synced contacts cache. Prefer the LID when
-// WhatsApp supplied one, otherwise the PN JID. The audience is passed to
-// relayMessage as statusJidList (see the send block below); the sender's
-// own IDs are excluded.
+// After a clean server ack, verify the status ACTUALLY published: the
+// server fans your own status back to you via status@broadcast (index.js
+// caches it — getCachedStatus). A clean ack only proves the stanza
+// reached the server; the status can still fail to publish (audience
+// not resolving server-side) while the ack stays clean — that is the
+// fake-success reported live 2026-12-17 (ack OK, no status anywhere).
+// Poll the cache for the sent ID; the echo is the only proof the status
+// is live. Video statuses take a few seconds to process server-side, so
+// allow up to 30s. Exported for the integration test.
+export async function waitForStatusEcho(getCachedStatus, messageId, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (getCachedStatus && getCachedStatus(messageId)) return true;
+    } catch {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  return false;
+}
 function resolveStatusJidList(sock) {
   const sources = [sock.contacts, sock.store?.contacts].filter(Boolean);
   const entries = [];
@@ -181,7 +196,7 @@ export default {
   desc: 'Upload a replied photo/video to WhatsApp Status in original quality with a title',
   ownerOnly: true,
   async run(ctx) {
-    const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;
+    const { sock, jid, m, args, reply, isOwner, isSudo, getCachedStatus } = ctx;
     if (!isOwner && !isSudo) return reply('❌ Owner only.');
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
@@ -247,6 +262,15 @@ export default {
         if (ack.error === 'timeout') throw new Error('WhatsApp did not confirm the status (no server ack within 15s). Not uploaded.');
         if (ack.error === 'no-ack-channel') throw new Error('Could not verify the status upload (no ack channel). Not confirmed as uploaded.');
         throw new Error('WhatsApp rejected the status (server ack error ' + ack.error + '). Not uploaded.');
+      }
+      // Ack is clean — but the ack only proves the stanza reached the
+      // server, NOT that the status published (fake success, 2026-12-17:
+      // clean ack, no status anywhere). Wait for the status to echo back
+      // via status@broadcast — that is the only proof it is live.
+      const echoed = await waitForStatusEcho(getCachedStatus, sent.key.id, 30000);
+      if (!echoed) {
+        console.log('[UPSTATUS] Clean ack but the status never echoed back — publication NOT confirmed for', sent.key.id);
+        throw new Error('WhatsApp accepted the status but it did not appear back in the feed within 30s — publication not confirmed. Check your Status tab; if it is missing, the audience did not resolve on WhatsApp\u2019s side. Not reported as uploaded.');
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
