@@ -13,7 +13,7 @@ import { formatUptime } from '../lib/plugin-utils.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
 
-const ALIVE_IMAGE_URL = 'https://pomf2.lain.la/f/z1cjo9x8.jpg';
+const ALIVE_IMAGE_URL = 'https://file.dnuz.top/cz8mi0.jpg'; // ZERO MD v2 redesigned alive (crimson/black/gold, v2 + Optimized Version)
 const ALIVE_AUDIO_URL = 'https://file.dnuz.top/0aj49q.opus'; // production alive song (user-provided, already OGG Opus)
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
