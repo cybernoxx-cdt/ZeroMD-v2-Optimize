@@ -57,6 +57,47 @@ function getViewers(sock) {
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
+// sendStatus() only proves the stanza was written to the socket, not that
+// WhatsApp accepted it — so a dropped/rejected status still reports
+// "Uploaded" (fake success). Arm this BEFORE sending and wait for the
+// server ack for the sent message id: a clean ack means accepted, an ack
+// error (400/479/463) means rejected, a timeout means unverified.
+function waitForAck(sock, messageId, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { sock.ws?.off?.('CB:ack,class:message', onAck); } catch {}
+      try { sock.ev?.off?.('messages.update', onUpdate); } catch {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, error: 'timeout' }), timeoutMs);
+    const onAck = (node) => {
+      const attrs = node?.attrs || {};
+      if (String(attrs.id || '') !== String(messageId)) return;
+      if (attrs.error) finish({ ok: false, error: String(attrs.error) });
+      else finish({ ok: true });
+    };
+    const onUpdate = (updates) => {
+      for (const u of updates || []) {
+        if (String(u?.key?.id || '') !== String(messageId)) continue;
+        const status = u?.update?.status;
+        if (status === 'ERROR' || u?.update?.messageStubParameters?.length) {
+          const code = u?.update?.messageStubParameters?.[0];
+          finish({ ok: false, error: code ? String(code) : 'server-error' });
+          return;
+        }
+      }
+    };
+    try { sock.ws?.on?.('CB:ack,class:message', onAck); } catch {}
+    try { sock.ev?.on?.('messages.update', onUpdate); } catch {}
+    // No ws (or no ack listener support): do not fake-verify — resolve as
+    // unverified so the caller reports it honestly instead of claiming success.
+    if (!sock?.ws?.on) finish({ ok: false, error: 'no-ack-channel' });
+  });
+}
 export default {
   name: 'upstatus', aliases: ['ups', 'statusup'],
   desc: 'Upload a replied photo/video to WhatsApp Status in original quality with a title',
@@ -84,9 +125,17 @@ export default {
 
       // @dnuzi/baileys documents sendStatus() for status stories.
       // Do not fall back to a fabricated self-JID or a normal chat send.
+      // sent.key.id alone is NOT proof WhatsApp accepted it — wait for the
+      // server ack for that id and only claim success on a clean ack.
       const sent = await sock.sendStatus(payload, { statusJidList: viewers });
       if (!sent?.key?.id) {
         throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
+      }
+      const ack = await waitForAck(sock, sent.key.id, 15000);
+      if (!ack.ok) {
+        if (ack.error === 'timeout') throw new Error('WhatsApp did not confirm the status (no server ack within 15s). Not uploaded.');
+        if (ack.error === 'no-ack-channel') throw new Error('Could not verify the status upload (no ack channel). Not confirmed as uploaded.');
+        throw new Error('WhatsApp rejected the status (server ack error ' + ack.error + '). Not uploaded.');
       }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
       return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
