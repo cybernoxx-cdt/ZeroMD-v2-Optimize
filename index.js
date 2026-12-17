@@ -3,7 +3,7 @@
 //  Pair code (logs) → session saved in MongoDB • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
-import * as B from '@dnuzi/baileys';
+import * as B from 'kurosaki-baileys';
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
@@ -19,9 +19,11 @@ import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
 import { validateMediaFile } from './security.js';
 import { getLatestCallMedia, getCallMediaPlaylist } from './lib/media-store.js';
 import { sendMenuMedia } from './lib/menu-media.js';
+import { sendConnectNotice, scheduleConnectRetry, isConnectNoticeSent, markConnectNoticeSent } from './lib/connect-notice.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
-import { createVoipAdapter } from './lib/dnuz-voip.js';
+import { createVoipAdapter } from './lib/kurosaki-voip.js';
+import { createCallScreener } from './lib/call-screener.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
 const _rawLog = console.log.bind(console);
@@ -133,7 +135,7 @@ const DisconnectReason = pick('DisconnectReason');
 const makeCacheableSignalKeyStore = pick('makeCacheableSignalKeyStore');
 
 if (typeof useMultiFileAuthState !== 'function') {
-    console.log('❌ Dnuz Baileys exports missing useMultiFileAuthState:', Object.keys(B));
+    console.log('❌ Kurosaki Baileys exports missing useMultiFileAuthState:', Object.keys(B));
     process.exit(1);
 }
 
@@ -251,101 +253,16 @@ const BOT_MODE_KEY = `botMode:${SESSION_KEY}`;
 const BOT_MODE_CONFIGURED_KEY = `botModeConfigured:${SESSION_KEY}`;
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
-let connectNoticeSent = false;
 const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/kz3402.jpeg';
 const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
 let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 
-// Connect notice delivery. Use Dnuz Baileys' native sendMessage payload
-// (same API shape used by the working menu card), not the legacy B.Button
-// wrapper. Download the image first so Baileys never has to fetch a remote URL.
-const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin';
-const CONNECT_FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
-async function sendConnectNotice(sock, selfJid) {
-    let imageBuffer = null;
-    try {
-        const response = await fetch(CONNECT_IMAGE_URL, {
-            redirect: 'follow',
-            signal: AbortSignal.timeout(15000),
-            headers: { 'user-agent': 'Zero-MD/2.0' },
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const contentLength = Number(response.headers.get('content-length') || 0);
-        if (contentLength > 12 * 1024 * 1024) throw new Error('Connect image exceeds 12 MB');
-        imageBuffer = Buffer.from(await response.arrayBuffer());
-        if (!imageBuffer.length || imageBuffer.length > 12 * 1024 * 1024) {
-            throw new Error('Invalid or oversized connect image');
-        }
-        const isJpeg = imageBuffer[0] === 0xff && imageBuffer[1] === 0xd8 && imageBuffer[2] === 0xff;
-        if (!isJpeg) throw new Error('Connect image URL did not return a valid JPEG');
-    } catch (error) {
-        console.log('[CONNECT IMAGE] Download failed:', error?.message || error);
-    }
-
-    if (imageBuffer) {
-        try {
-            await sock.sendMessage(selfJid, {
-                image: imageBuffer,
-                mimetype: 'image/jpeg',
-                caption: CONNECT_BODY,
-                footer: CONNECT_FOOTER,
-                buttons: [
-                    { text: '📋 𝐌𝐄𝐍𝐔', id: `${prefix}menu` },
-                    { text: '🌧️ 𝐀𝐋𝐈𝐕𝐄', id: `${prefix}alive` },
-                ],
-            });
-            return true;
-        } catch (error) {
-            console.log('[CONNECT] Image with buttons failed; retrying image card:', error?.message || error);
-        }
-
-        try {
-            await sock.sendMessage(selfJid, {
-                image: imageBuffer,
-                mimetype: 'image/jpeg',
-                caption: CONNECT_BODY + '\n\n' + CONNECT_FOOTER,
-            });
-            return true;
-        } catch (error) {
-            console.log('[CONNECT] Image card failed; retrying text:', error?.message || error);
-        }
-    }
-
-    try {
-        await sock.sendMessage(selfJid, { text: CONNECT_BODY + '\n\n' + CONNECT_FOOTER });
-        return true;
-    } catch (error) {
-        console.log('[CONNECT] Notice delivery failed:', error?.message || error);
-        return false;
-    }
-}
-
-// Retry the connect notice after a delay when every attempt failed.
-// The guard is only set on success, so a reconnect retries too.
-let connectRetryCount = 0;
-let connectRetryTimer = null;
-function scheduleConnectRetry(sock, selfJid) {
-    if (connectNoticeSent || connectRetryCount >= 3) return;
-    connectRetryCount++;
-    if (connectRetryTimer) clearTimeout(connectRetryTimer);
-    connectRetryTimer = setTimeout(async () => {
-        if (connectNoticeSent) return;
-        console.log(`${SESSION_LABEL} 🔄 Retrying connect notice (attempt ${connectRetryCount + 1}/4)...`);
-        try {
-            const sent = await sendConnectNotice(sock, selfJid);
-            if (sent) {
-                connectNoticeSent = true;
-                console.log(`${SESSION_LABEL} 📬 Connect notice sent to ${selfJid}`);
-            } else {
-                scheduleConnectRetry(sock, selfJid);
-            }
-        } catch {
-            scheduleConnectRetry(sock, selfJid);
-        }
-    }, 30000);
-    if (typeof connectRetryTimer.unref === 'function') connectRetryTimer.unref();
-}
+// Connect notice delivery lives in lib/connect-notice.js (Kurosaki
+// Button card, richest first, then image card, then text; the guard is
+// set ONLY on a successful send). CONNECT_IMAGE_URL below is still the
+// per-session image override consumed by loadSettings() and the plugin
+// state — the helper receives it via opts at the call site.
 
 async function loadSettings() {
     try {
@@ -527,10 +444,11 @@ function watchCall(call, label) {
 }
 
 
-// Dnuz VoipCall has no native numeric state — the adapter fakes one
-// (2 ringing / 6 connected / 0 ended; see lib/dnuz-voip.js). States 4
-// (AcceptSent) / 5 (AcceptReceived) never occur on Dnuz, so the "answered"
-// branch below is a no-op there; the 'connected' event covers it.
+// Kurosaki Call has no native numeric state — the adapter fakes one
+// (2 ringing / 5 connecting / 6 connected / 0 ended; see
+// lib/kurosaki-voip.js). States 4 (AcceptSent) / 5 (AcceptReceived) never
+// occur as such on Kurosaki — the adapter maps Connecting to 5, so the
+// "answered" branch below still fires; the 'connected' event covers it.
 function watchCallState(call, onState) {
     let last = -1;
     const timer = setInterval(() => {
@@ -649,8 +567,8 @@ async function armAutoHangup(call, file, label, startNow = false, totalDurationM
         void startMediaTimer();
     }
 }
-// Incoming-call playback is handled by the Dnuz adapter via
-// lib/dnuz-voip.js (playIncoming → coordinator.loadAudio/loadVideo).
+// Incoming-call playback is handled by the Kurosaki adapter via
+// lib/kurosaki-voip.js (playIncoming → AudioPlayer/VideoPlayer).
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -757,14 +675,15 @@ const debouncedSave = () => {
 // ================= VOIP =================
 const handled = new Set();      // calls already played / playing (prevents duplicates)
 const accepting = new Set();
-let VOIP = null;                // current Dnuz VoIP adapter (set after connect)
-let voipInitPromise = null;     // resolves only after the Dnuz VoIP client connects
+let VOIP = null;                // current Kurosaki VoIP adapter (set after connect)
+let SCREENER = null;            // Sinhala AI call screener (set after VoIP setup)
+let voipInitPromise = null;     // resolves only after the Kurosaki VoIP client connects
 let voipRetryTimer = null;      // C4: retries VoIP setup 60s after a failure
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 
 function getActiveVoipCalls(voip) {
-    // Dnuz tracks live calls in the adapter (its own Set — see
-    // lib/dnuz-voip.js quirk 2); up to maxConcurrentCalls can be live.
+    // Kurosaki tracks live calls in the adapter (its own Set); up to
+    // maxConcurrentCalls can be live.
     return typeof voip?.activeCount === 'function' ? voip.activeCount() : 0;
 }
 
@@ -784,9 +703,9 @@ function queueVoipDial(voip, number, file, kind) {
     const task = dialStartQueue.then(async () => {
         await waitForVoipSlot(voip);
         if (VOIP !== voip) throw new Error('VoIP connection changed before dialing.');
-        // Dnuz call: the media file (and video track for .vcall) comes
-        // from the same converted file; the call ends when the media
-        // finishes (autoEndCall) or the watchdog hangs up.
+        // Kurosaki call: the media file (and video track for .vcall) comes
+        // from the same converted file; the adapter plays the playlist in
+        // order and hangs up when it ends (autoEnd) or the watchdog hangs up.
         return voip.call(number, file, kind);
     });
     dialStartQueue = task.then(() => undefined, () => undefined);
@@ -803,8 +722,8 @@ function markCallEnded(callId, reason = '') {
 }
 
 // Answer incoming one-to-one calls and play the configured/.tourl media
-// through the Dnuz adapter (acceptIncoming returns a PendingCall shim;
-// playIncoming swaps real media in — see lib/dnuz-voip.js).
+// through the Kurosaki adapter (acceptIncoming returns a PendingCall shim;
+// playIncoming swaps real media in — see lib/kurosaki-voip.js).
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
     const from = callInfo.from || callInfo.chatId;
@@ -914,8 +833,9 @@ async function testUdpConnectivity() {
 }
 
 async function setupVoip(sock) {
-    // Dnuz has a built-in Voip class — no @roamhq/wrtc relay, no tcToken,
-    // no native module. ffmpeg/ffprobe only (already on PATH via start()).
+    // Kurosaki has a built-in CallManager (sock.calls) — no @roamhq/wrtc
+    // relay, no tcToken, no native module beyond node-datachannel.
+    // ffmpeg/ffprobe only (already on PATH via start()).
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
     // Fire-and-forget: the verdict lands in the log, it never blocks VoIP.
     void testUdpConnectivity();
@@ -924,7 +844,6 @@ async function setupVoip(sock) {
         ffprobePath: FFPROBE,
         debug: String(config.voip.logLevel || '').toLowerCase() === 'debug',
         // Honour the configured call limit (CALL_LIMIT env > config, cap 50).
-        // With 1 (the default), .gcall multi-dial can only dial ONE member.
         maxConcurrentCalls: MAX_CONCURRENT_CALLS,
         callResolution: config.voip?.callResolution || '480p',
     });
@@ -933,9 +852,93 @@ async function setupVoip(sock) {
     console.log('BOT_STATE=online');
     console.log('🎞️ Media loader ready (on-demand; saved uploads preferred).');
 
-    // Dnuz surfaces incoming offers on sock.ev 'call' (status/isVideo/
-    // isGroup/from/id), same shape as Elaina. acceptIncoming() answers it
-    // via the adapter's PendingCall shim (see lib/dnuz-voip.js).
+    // Sinhala AI call screener: answers unknown callers with a Sinhala
+    // prompt, records + transcribes their reply, and asks the owner what
+    // to do. OFF by default; owner enables it with `.screen on`.
+    // Persisted in MongoDB (Setting `callScreen`) with a file fallback,
+    // mirroring setCallOn.
+    try {
+        SCREENER = createCallScreener({
+            sock, voip, config,
+            ownerJid: OWNERS[0] ? `${OWNERS[0]}@s.whatsapp.net` : null,
+            ffmpegPath: FFMPEG,
+            tmpDir: process.env.TMP_DIR || './tmp',
+            getEnabled: async () => {
+                if (dbOn()) {
+                    const st = await Setting.findOne({ key: 'callScreen' });
+                    return !!st?.value;
+                }
+                if (fs.existsSync(SETTINGS_FILE)) {
+                    const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
+                    return !!j.callScreen;
+                }
+                return false;
+            },
+            setEnabled: async (v) => {
+                if (dbOn()) {
+                    await Setting.findOneAndUpdate({ key: 'callScreen' }, { value: v }, { upsert: true });
+                } else {
+                    fs.mkdirSync('./data', { recursive: true });
+                    const current = fs.existsSync(SETTINGS_FILE) ? JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) : {};
+                    fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...current, callScreen: v }, null, 2));
+                }
+            },
+        });
+        await SCREENER.loadEnabled();
+        console.log(`${SESSION_LABEL} 📞 Call screener ready (screening ${SCREENER.isEnabled() ? 'ON' : 'OFF'} — owner enables with .screen on)`);
+    } catch (e) {
+        console.log(`${SESSION_LABEL} ⚠️ Call screener failed to start:`, e?.message || e);
+        SCREENER = null;
+    }
+
+    // Incoming offers arrive on `sock.calls` ('incoming') — that is the
+    // ONLY offer path. `sock.ev.on('call')` ALSO fires an 'offer' for the
+    // same call, so the ev handler below handles ONLY terminate/reject/
+    // timeout and IGNORES offers; answering from both would double-handle
+    // (and the second accept would fail: the offer stops ringing once
+    // the first accept starts). The adapter's acceptIncoming() answers
+    // via its ringing-offer registry (see lib/kurosaki-voip.js).
+    voip.onIncoming(async (incoming) => {
+        try {
+            const callId = incoming?.id;
+            if (!callId) return;
+            const from = incoming.caller || incoming.from;
+            // Group calls are intentionally never auto-accepted.
+            if (incoming.isGroup || incoming.groupJid || String(from || '').endsWith('@g.us')) {
+                console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
+                try { await voip.reject(callId, from); } catch {}
+                return;
+            }
+            if (!CALL_ON) {
+                console.log('⏸️ auto call OFF → ignore:', from);
+                return;
+            }
+            if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
+                console.log('⏭️ Call slot busy; rejecting incoming call:', callId);
+                try { await voip.reject(callId, from); } catch {}
+                return;
+            }
+            console.log(`📞 INCOMING one-to-one ${incoming.isVideo ? 'video' : 'audio'} call | ${from}`);
+            const callInfo = {
+                id: callId, from, chatId: from,
+                isVideo: incoming.isVideo === true,
+                isGroup: incoming.isGroup === true, groupJid: incoming.groupJid,
+            };
+            // Sinhala AI call screener: unknown callers get the Sinhala
+            // prompt + transcription flow instead of the normal
+            // auto-answer media playback.
+            if (SCREENER?.shouldScreen(from)) {
+                console.log(`📞 Screening incoming call | ${from}`);
+                await SCREENER.screenCall(callInfo);
+                return;
+            }
+            await answerIncoming(voip, sock, callInfo);
+        } catch (error) {
+            console.log('Call event error:', error?.message || error);
+        }
+    });
+
+    // Termination notices only — offers are handled above via onIncoming.
     sock.ev.on('call', async (calls) => {
         for (const callInfo of calls || []) {
             try {
@@ -943,28 +946,8 @@ async function setupVoip(sock) {
                 if (!callId) continue;
                 if (['terminate', 'reject', 'timeout'].includes(callInfo.status)) {
                     markCallEnded(callId, callInfo.status);
-                    continue;
                 }
-                if (callInfo.status !== 'offer') continue;
-
-                const from = callInfo.from || callInfo.chatId;
-                // Group calls are intentionally never auto-accepted.
-                if (callInfo.isGroup || callInfo.groupJid || String(from || '').endsWith('@g.us')) {
-                    console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
-                    try { await voip.reject(callId, from); } catch {}
-                    continue;
-                }
-                if (!CALL_ON) {
-                    console.log('⏸️ auto call OFF → ignore:', from);
-                    continue;
-                }
-                if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
-                    console.log('⏭️ Call slot busy; rejecting incoming call:', callId);
-                    try { await voip.reject(callId, from); } catch {}
-                    continue;
-                }
-                console.log(`📞 INCOMING one-to-one ${callInfo.isVideo ? 'video' : 'audio'} call | ${from}`);
-                await answerIncoming(voip, sock, callInfo);
+                // status 'offer' is intentionally ignored here (see above).
             } catch (error) {
                 console.log('Call event error:', error?.message || error);
             }
@@ -1045,7 +1028,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     const voip = VOIP;
     // `prepared` is one converted item, or an ARRAY of them (a playlist —
     // saved .tourl stack or several command URLs). A playlist dials once
-    // and Dnuz plays the items in order in that same call.
+    // and the Kurosaki adapter plays the items in order in that same call.
     const items = Array.isArray(prepared) ? prepared : [prepared];
     if (kind === 'video' && items.some(item => item.kind !== 'video')) {
         throw new Error('Video call requires MP4 video files; media conversion did not produce video.');
@@ -1066,10 +1049,11 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     return call;
 }
 
-// Dnuz multi-dial (.gcall plugin): NOT a true group call — Dnuz has no
-// group-call API, so the adapter dials each group member as a separate 1:1
-// call playing the same media (see lib/dnuz-voip.js). Same conversion /
-// limits as one-to-one manual calls.
+// Kurosaki TRUE group call (.gcall plugin): one shared call — every
+// group member rings into it and members hear each other (see
+// lib/kurosaki-voip.js). If the server rejects the group offer with 427,
+// the manager falls back to a call link (linkFallback: true). Same
+// conversion / limits as one-to-one manual calls.
 async function dialGroup(groupJid, url) {
     const voip = await waitForVoip();
     if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
@@ -1080,9 +1064,9 @@ async function dialGroup(groupJid, url) {
     const call = await voip.callGroup(groupJid, prepared.file, prepared.kind);
     const callId = call?.callId ?? call?.id;
     if (!callId) throw new Error('Group call did not return a callId.');
-    // Multi-dial truth: if NO member was actually dialled (all failed —
-    // e.g. capacity exhausted), fail loudly instead of reporting a
-    // started call. The per-member results live on call.results.
+    // True group call: if the call object came back without a live call
+    // attached (all members failed), fail loudly instead of reporting a
+    // started call. The per-target result lives on call.results.
     if (call.results && !call.results.some(r => r.call)) {
         const firstErr = call.results.find(r => r.error)?.error;
         throw new Error('No group member could be dialled' + (firstErr ? `: ${firstErr.message || firstErr}` : '.'));
@@ -1109,8 +1093,8 @@ async function handleDial(sock, m, jid, kind, rawArgs, reply) {
     const input = rawArgs.join(' ').trim();
     // Strip ALL media URLs FIRST, then parse numbers from the remainder (L9):
     // a URL's digits (ports, paths, query strings) must never be mistaken
-    // for phone numbers. Several URLs = a playlist: Dnuz plays them in
-    // order in one call (max 5, see resolveDialPlaylist).
+    // for phone numbers. Several URLs = a playlist: the Kurosaki adapter
+    // plays them in order in one call (max 5, see resolveDialPlaylist).
     const urls = [...new Set(input.match(/https?:\/\/\S+/gi) || [])];
     let numberPart = input;
     for (const u of urls) numberPart = numberPart.replace(u, ' ');
@@ -1374,7 +1358,7 @@ async function executeCommand(sock, m) {
     const isPing = name === 'c-ping' && arg === undefined;
     const isVcall = name === 'vcall';
     const isAcall = name === 'acall';
-    // In-call controls (Dnuz VoipCall features, owner-only): mute the mic,
+    // In-call controls (Kurosaki Call features, owner-only): mute the mic,
     // silence media playback, send an emoji reaction on the live call, or
     // upgrade an audio call to video. They act on the currently active call.
     const isCallMute = name === 'call-mute';
@@ -1553,32 +1537,38 @@ async function executeCommand(sock, m) {
             // also renders there, so either way he can tap a mode).
             const cardBody = `📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
             try {
-                const modeButtons = new B.Button(sock)
+                // Kurosaki renamed Dnuz `.reply()` to `.addReply()`.
+                const { Button } = await import('kurosaki-baileys');
+                const modeButtons = new Button(sock)
                     .setTitle('✨ Zero MD — Mode Config')
                     .setBody(cardBody)
                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                    .reply('🌍 Public', `${prefix}mode both`)
-                    .reply('🔒 Private', `${prefix}mode self`)
-                    .reply('👥 Groups Only', `${prefix}mode group`)
-                    .reply('📥 Inbox Only', `${prefix}mode inbox`);
+                    .addReply('🌍 Public', `${prefix}mode both`)
+                    .addReply('🔒 Private', `${prefix}mode self`)
+                    .addReply('👥 Groups Only', `${prefix}mode group`)
+                    .addReply('📥 Inbox Only', `${prefix}mode inbox`);
                 await modeButtons.send(jid, { quoted: m });
             } catch (e) {
                 console.log('[MODE] Buttons failed, falling back to card + list:', e.message);
                 const card = `✨ *Zero MD — Mode Config*\n\n${cardBody}\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
                 try { await sock.sendMessage(jid, { text: card }, { quoted: m }); } catch {}
                 try {
-                    await sock.sendMessage(jid, {
-                        text: '👇 Choose a mode from the list below.',
-                        title: '✨ Zero MD — Mode Config',
-                        footer: '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
-                        buttonText: '📋 Select a mode',
-                        sections: [{ title: 'MODES', rows: [
-                            { title: '🌍 Public Mode', rowId: `${prefix}mode both`, description: 'Everyone, everywhere' },
-                            { title: '🔒 Private Mode', rowId: `${prefix}mode self`, description: 'Owner only' },
-                            { title: '👥 Groups Only', rowId: `${prefix}mode group`, description: 'Groups only' },
-                            { title: '📥 Inbox Only', rowId: `${prefix}mode inbox`, description: 'Inbox only' },
-                        ] }],
-                    }, { quoted: m });
+                    // Kurosaki has no conversion branch for the old friendly
+                    // list shape ({text, title, footer, buttonText,
+                    // sections}), so the fallback list is a Button with a
+                    // native single_select instead — still tappable.
+                    const { Button: ListButton } = await import('kurosaki-baileys');
+                    const modeList = new ListButton(sock)
+                        .setTitle('✨ Zero MD — Mode Config')
+                        .setBody('👇 Choose a mode from the list below.')
+                        .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
+                        .addSelection('📋 Select a mode');
+                    modeList.makeSection('MODES');
+                    modeList.makeRow('', '🌍 Public Mode', 'Everyone, everywhere', `${prefix}mode both`);
+                    modeList.makeRow('', '🔒 Private Mode', 'Owner only', `${prefix}mode self`);
+                    modeList.makeRow('', '👥 Groups Only', 'Groups only', `${prefix}mode group`);
+                    modeList.makeRow('', '📥 Inbox Only', 'Inbox only', `${prefix}mode inbox`);
+                    await modeList.send(jid, { quoted: m });
                 } catch (e2) {
                     console.log('[MODE] List fallback failed, card already sent:', e2.message);
                 }
@@ -1596,8 +1586,11 @@ async function executeCommand(sock, m) {
         return;
     }
 
-    // In-call controls on the currently active call (owner-only, Dnuz
-    // VoipCall features — mute / silence / react / upgrade-to-video).
+    // In-call controls on the currently active call (owner-only, Kurosaki
+    // Call features — mute / silence / react / upgrade-to-video). Silence
+    // pauses the outgoing media player (the mic stays live unless muted);
+    // react is a group-call control and may fail on a 1:1 call; video
+    // upgrade asks the peer, who must accept.
     if (isCallMute || isCallSilence || isCallReact || isCallVideo) {
         if (!isOwner) return reply(`${texts.ownerOnly}\n\n${texts.footer}`);
         const voip = await waitForVoip().catch(e => null);
@@ -1613,16 +1606,16 @@ async function executeCommand(sock, m) {
         if (isCallSilence) {
             const off = String(arg || '').toLowerCase() === 'off';
             await voip.silent(call.callId, !off);
-            return reply(off ? '🔊 *Media playback resumed* on the active call.' : '🔇 *Media playback silenced* on the active call.');
+            return reply(off ? '🔊 *Media playback resumed* on the active call.' : '🔇 *Media playback silenced* on the active call (mic stays live — use .call-mute to mute it).');
         }
         if (isCallReact) {
             const emoji = String(rawArgs.join(' ').trim() || '👍').slice(0, 8);
             const sent = await voip.react(call.callId, emoji);
-            return reply(sent ? `${emoji} *Reaction sent* on the active call.` : '⚠️ The call is not connected yet — the reaction could not be sent.');
+            return reply(sent ? `${emoji} *Reaction sent* on the active call.` : '⚠️ The reaction could not be sent — reactions are a group-call feature and may not work on a 1:1 call, or the call is not connected yet.');
         }
         if (isCallVideo) {
-            await voip.upgradeToVideo(call.callId);
-            return reply('📹 *Upgrading the active call to video…* (the peer must accept).');
+            const ok = await voip.upgradeToVideo(call.callId);
+            return reply(ok ? '📹 *Upgrading the active call to video…* (the peer must accept).' : '⚠️ The active call could not be upgraded to video (it may already be video, or the peer rejected the upgrade).');
         }
         return;
     }
@@ -1634,7 +1627,7 @@ async function executeCommand(sock, m) {
             command: name,
             text: rawArgs.join(' '),
             reply,
-            state: { dialGroup, callOn: CALL_ON, sessionKey: SESSION_KEY, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL },
+            state: { dialGroup, callOn: CALL_ON, sessionKey: SESSION_KEY, pluginCount: PLUGIN_LIST.length, plugins: PLUGIN_LIST, dbConnected: dbOn(), menuImageUrl: MENU_IMAGE_URL, connectImageUrl: CONNECT_IMAGE_URL, screener: SCREENER },
         };
         try {
             await plugin.run(ctx);
@@ -1795,11 +1788,13 @@ async function start() {
     const sock = makeWASocket({
         logger,
         mediaCache,
-        performanceMode: 'high',
-        fetchLiveWaWebVersion: true,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // Android-class identity: WhatsApp withholds view-once media from web-class devices (Nov 2026).
-        browser: B.Browsers.android('Chrome'),
+        // Kurosaki has no Browsers.android() (only ubuntu/macOS/baileys/windows/
+        // appropriate) — macOS is the library default. NOTE: the old Android-class
+        // identity was chosen because WhatsApp withholds view-once media from
+        // web-class devices (Nov 2026); whether macOS-class still receives
+        // view-once media is a LIVE-TEST item for .vv / AntiVV.
+        browser: B.Browsers.macOS('Chrome'),
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
@@ -2011,21 +2006,33 @@ async function start() {
             } catch (e) {
                 console.log('Always-offline hook failed:', e?.message || e);
             }
+            // AntiVV (plugins/antivv.js): register the automatic view-once
+            // capture hook on every connect so it survives reconnects. The
+            // hook is a no-op while AntiVV is OFF (default).
+            try {
+                const vvMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'antivv.js')).href);
+                if (typeof vvMod.registerAntiVVHook === 'function') {
+                    vvMod.registerAntiVVHook(sock);
+                }
+            } catch (e) {
+                console.log('AntiVV hook failed:', e?.message || e);
+            }
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
             // The guard is set ONLY on a successful send — a failed send
             // retries after 30s (up to 3 times) and again on reconnect.
-            if (!connectNoticeSent) {
+            if (!isConnectNoticeSent()) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
-                    const sent = await sendConnectNotice(sock, selfJid).catch(() => false);
+                    const noticeOpts = { prefix, label: SESSION_LABEL, imageUrl: CONNECT_IMAGE_URL };
+                    const sent = await sendConnectNotice(sock, selfJid, noticeOpts).catch(() => false);
                     if (sent) {
-                        connectNoticeSent = true;
+                        markConnectNoticeSent();
                         console.log(`${SESSION_LABEL} 📬 Connect notice sent to ${selfJid}`);
                     } else {
-                        scheduleConnectRetry(sock, selfJid);
+                        scheduleConnectRetry(sock, selfJid, noticeOpts);
                     }
                 } else {
                     console.log(`${SESSION_LABEL} ⚠️ Own WhatsApp JID unavailable; connect notice skipped.`);
