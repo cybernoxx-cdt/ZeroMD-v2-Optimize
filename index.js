@@ -252,47 +252,71 @@ const BOT_MODE_CONFIGURED_KEY = `botModeConfigured:${SESSION_KEY}`;
 let BOT_MODE = 'self';
 let ACTIVE_SOCKET = null;
 let connectNoticeSent = false;
-const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/ixkr8j.png'; // ZERO MD v2 redesigned connect image (teal/cyan, CONNECTED + Optimized Version)
+const DEFAULT_CONNECT_IMAGE = 'https://file.dnuz.top/kz3402.jpeg';
 const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
 let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 
-// Connect notice delivery — returns true only when a message actually
-// went out. Three attempts, richest first: Button + image, Button plain,
-// then plain text (the last resort always works while the socket is open).
-// The old code set connectNoticeSent = true even when every attempt
-// failed, so one failed send permanently silenced the connect message.
-const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin';
+// Connect notice delivery. Use Dnuz Baileys' native sendMessage payload
+// (same API shape used by the working menu card), not the legacy B.Button
+// wrapper. Download the image first so Baileys never has to fetch a remote URL.
+const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\\n\\n✅ Bot is now online and ready!\\n\\n🤖 Version: v2.0.0 • Optimized\\n📡 Engine: Dnuz Baileys\\n🎙️ VoIP Calls: Ready\\n⚡ Response: Ultra Fast\\n\\n📋 Tap MENU below to begin';
 const CONNECT_FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 async function sendConnectNotice(sock, selfJid) {
+    let imageBuffer = null;
     try {
-        const connectButtons = new B.Button(sock)
-            .setBody(CONNECT_BODY)
-            .setFooter(CONNECT_FOOTER)
-            .setImage(CONNECT_IMAGE_URL)
-            .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
-            .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
-        await connectButtons.send(selfJid);
-        return true;
-    } catch (e) {
-        console.log('Connect Button with image failed, retrying plain:', e?.message || e);
+        const response = await fetch(CONNECT_IMAGE_URL, {
+            redirect: 'follow',
+            signal: AbortSignal.timeout(15000),
+            headers: { 'user-agent': 'Zero-MD/2.0' },
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const contentLength = Number(response.headers.get('content-length') || 0);
+        if (contentLength > 12 * 1024 * 1024) throw new Error('Connect image exceeds 12 MB');
+        imageBuffer = Buffer.from(await response.arrayBuffer());
+        if (!imageBuffer.length || imageBuffer.length > 12 * 1024 * 1024) {
+            throw new Error('Invalid or oversized connect image');
+        }
+        const isJpeg = imageBuffer[0] === 0xff && imageBuffer[1] === 0xd8 && imageBuffer[2] === 0xff;
+        if (!isJpeg) throw new Error('Connect image URL did not return a valid JPEG');
+    } catch (error) {
+        console.log('[CONNECT IMAGE] Download failed:', error?.message || error);
     }
-    try {
-        const plainButtons = new B.Button(sock)
-            .setBody(CONNECT_BODY)
-            .setFooter(CONNECT_FOOTER)
-            .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
-            .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
-        await plainButtons.send(selfJid);
-        return true;
-    } catch (e2) {
-        console.log('Connect Button failed, retrying plain text:', e2?.message || e2);
+
+    if (imageBuffer) {
+        try {
+            await sock.sendMessage(selfJid, {
+                image: imageBuffer,
+                mimetype: 'image/jpeg',
+                caption: CONNECT_BODY,
+                footer: CONNECT_FOOTER,
+                buttons: [
+                    { text: '📋 𝐌𝐄𝐍𝐔', id: `${prefix}menu` },
+                    { text: '🌧️ 𝐀𝐋𝐈𝐕𝐄', id: `${prefix}alive` },
+                ],
+            });
+            return true;
+        } catch (error) {
+            console.log('[CONNECT] Image with buttons failed; retrying image card:', error?.message || error);
+        }
+
+        try {
+            await sock.sendMessage(selfJid, {
+                image: imageBuffer,
+                mimetype: 'image/jpeg',
+                caption: CONNECT_BODY + '\\n\\n' + CONNECT_FOOTER,
+            });
+            return true;
+        } catch (error) {
+            console.log('[CONNECT] Image card failed; retrying text:', error?.message || error);
+        }
     }
+
     try {
-        await sock.sendMessage(selfJid, { text: CONNECT_BODY });
+        await sock.sendMessage(selfJid, { text: CONNECT_BODY + '\\n\\n' + CONNECT_FOOTER });
         return true;
-    } catch (e3) {
-        console.log('Connect notice failed (all 3 attempts):', e3?.message || e3);
+    } catch (error) {
+        console.log('[CONNECT] Notice delivery failed:', error?.message || error);
         return false;
     }
 }
@@ -338,9 +362,9 @@ async function loadSettings() {
                 await Setting.findOneAndUpdate({ key: BOT_MODE_KEY }, { value: BOT_MODE }, { upsert: true });
                 await Setting.findOneAndUpdate({ key: BOT_MODE_CONFIGURED_KEY }, { value: true }, { upsert: true });
             }
-            const connectImage = await Setting.findOne({ key: 'connectImageUrl' });
             const menuImage = await Setting.findOne({ key: 'menuImageUrl' });
-            CONNECT_IMAGE_URL = connectImage?.value || DEFAULT_CONNECT_IMAGE;
+            // Always use the newly requested connect artwork across sessions.
+            CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
             MENU_IMAGE_URL = menuImage?.value || DEFAULT_MENU_IMAGE;
         } else if (fs.existsSync(SETTINGS_FILE)) {
             const j = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf-8'));
@@ -352,7 +376,7 @@ async function loadSettings() {
                     ? process.env.BOT_MODE : 'self';
                 fs.writeFileSync(SETTINGS_FILE, JSON.stringify({ ...j, [BOT_MODE_KEY]: BOT_MODE, [BOT_MODE_CONFIGURED_KEY]: true }, null, 2));
             }
-            CONNECT_IMAGE_URL = j.connectImageUrl || DEFAULT_CONNECT_IMAGE;
+            CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
             MENU_IMAGE_URL = j.menuImageUrl || DEFAULT_MENU_IMAGE;
         }
     } catch (e) {
