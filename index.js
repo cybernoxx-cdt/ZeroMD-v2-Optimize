@@ -1802,14 +1802,19 @@ async function start() {
         logger,
         mediaCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // Auto-reconnect + status/view-once options (supunfernando-vip
-        // library, lib/Socket/index.js): the socket is a reconnectable
-        // proxy — transient closes are re-dialled internally with
-        // backoff (1s, doubling to 30s, unlimited attempts), so
-        // index.js must NOT create a second socket on a transient
-        // close (see the connection.update handler below). Terminal
-        // closes (401 loggedOut, 440 connectionReplaced, badSession)
-        // are NOT auto-retried by the library and still exit 78.
+        // SPEED (ultra-low-latency): the library's preset disables the
+        // background work that queues sends behind it — full history
+        // sync, init queries, high-quality link previews, presence
+        // bursts — so a command's reply goes out immediately instead of
+        // waiting behind a startup sync. `syncFullHistory: false` is
+        // set explicitly (the preset alone would not override the
+        // `true` below). The bot only acts on NEW incoming messages;
+        // it never reads back old history, so nothing is lost.
+        // `emitOwnEvents: true` is kept explicitly: the preset would
+        // turn it off, but the message cache / antidelete relies on
+        // seeing the bot's own sent messages.
+        performanceMode: 'ultra-low-latency',
+        emitOwnEvents: true,
         autoReconnect: true,
         reconnectInitialDelayMs: 1000,
         reconnectMaxDelayMs: 30000,
@@ -1817,24 +1822,28 @@ async function start() {
         statusAutoSeen: true,
         statusAutoReact: '❤️',
         viewOnceCache: true,
-        // Browser identity is picked by the library's
-        // resolveAutoAndroidBrowser: a fresh (unregistered) session
-        // pairs as a browser (macOS — pairing is rejected under an
-        // Android identity), and a registered session reconnects as an
-        // Android Phone. Android is the class that RECEIVES view-once
-        // media: WhatsApp withholds view-once media from
-        // web/desktop-class devices (macOS/Windows/Ubuntu), which is
-        // why AntiVV/.vv never saw any media to capture. No explicit
-        // `browser` is passed — an explicit tuple would override this
-        // resolver entirely. If the bot fails to connect after this,
-        // revert to `browser: Browsers.macOS('Chrome')`.
+        // Browser identity — EXPLICIT Android tuple, NOT the library's
+        // autoAndroidIdentity resolver. The resolver's androidPhone
+        // helper builds ['Chrome', 'Android', '15'], which puts 'Chrome'
+        // in the OS slot (validate-connection.js: `os: browser[0]`) — so
+        // WhatsApp sees a web browser, not a phone, and WITHHOLDS
+        // view-once media (AntiVV/.vv then have nothing to capture).
+        // This tuple ['Android', 'Chrome', '11'] puts 'Android' in the
+        // OS slot — the same tuple that made view-once work on Kurosaki.
+        // It overrides resolveAutoAndroidBrowser entirely. Caveat: a
+        // FRESH pair (QR/code) is rejected under an Android identity,
+        // so if a session ever needs re-pairing, temporarily revert to
+        // `browser: Browsers.macOS('Chrome')` (or drop this line and let
+        // autoAndroidIdentity pair as macOS, then reconnect as Android).
+        // The bot's sessions are Mega secrets (already registered), so
+        // pairing is not used in production.
+        browser: ['Android', 'Chrome', '11'],
         autoAndroidIdentity: true,
-        // browser: Browsers.macOS('Chrome'), // revert to this if connect fails
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         markOnlineOnConnect: false,
-        syncFullHistory: true,
+        syncFullHistory: false,
         ...(NUMBER.startsWith('94') ? { countryCode: 'LK' } : {}),
         auth: {
             creds: state.creds,
