@@ -1,16 +1,18 @@
-// .check — WhatsApp number status via Dnuz's built-in checkStatusWA.
-// This is the registration-endpoint ground truth (the same source the old
-// .check used): it asks WhatsApp's own registration service whether the
-// number exists, is banned, or needs the official client, and — for a
-// banned number — returns the ban appeal status. No socket is needed; the
-// check runs standalone against the endpoint. No other ban-check mechanism
-// is used. Owner-only: the result (ban type / appeal state) is the owner's
-// own diagnostic tool, and the endpoint is rate-limited, so it must never
-// be callable by strangers.
+// .check — WhatsApp number status via the registration endpoint.
+// Kurosaki has no checkStatusWA, so the check is implemented in
+// lib/check-status.js (ported from Dnuz's checkStatusWA — same protocol,
+// same endpoints). This is the registration-endpoint ground truth (the same
+// source the old .check used): it asks WhatsApp's own registration service
+// whether the number exists, is banned, or needs the official client, and —
+// for a banned number — returns the ban appeal status. No socket is needed;
+// the check runs standalone against the endpoint. No other ban-check
+// mechanism is used. Owner-only: the result (ban type / appeal state) is
+// the owner's own diagnostic tool, and the endpoint is rate-limited, so it
+// must never be callable by strangers.
 //
 // NOTE: the appealToken returned by the endpoint is NEVER sent to the chat
 // (it is a credential-like token). Only the ban facts are reported.
-import { checkStatusWA } from '@dnuzi/baileys';
+import { checkStatusWA } from '../lib/check-status.js';
 
 const CHECK_TIMEOUT_MS = 30000;
 

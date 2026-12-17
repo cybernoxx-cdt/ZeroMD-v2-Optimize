@@ -1,4 +1,4 @@
-import { Carousel } from '@dnuzi/baileys';
+import { Carousel } from 'kurosaki-baileys';
 import { sendNativeMenuIntro, getMenuImage } from '../lib/menu-media.js';
 
 const MENU_TTL_MS = 10 * 60 * 1000;
@@ -160,23 +160,30 @@ function categoryCaption(key, groups, prefix) {
   return text.length > 220 ? text.slice(0, 217) + '…' : (text || 'No commands yet.');
 }
 
-// `.menu all` as a Dnuz Carousel (one card per category, image + Open
+// `.menu all` as a Kurosaki Carousel (one card per category, image + Open
 // button). Falls back to the plain text list whenever the carousel cannot
 // be built or sent — the text list is the proven path and must never be
 // lost to a richer card.
+// Kurosaki notes (verified against lib/Modded/message_builder.js):
+// - Carousel has NO setCaption — the caption is setBody().
+// - Cards use the fluent .card(cb => ...) form; the callback receives a
+//   CardBuilder with image()/title()/text()/button() (NOT setImage/
+//   setTitle/setBody/addReply — those do not exist on CardBuilder).
+// - addCard() throws unless each card header hasMediaAttachment, so every
+//   card carries the menu image.
 async function sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups) {
   const keys = orderedCategoryKeys(groups).filter(key => key !== 'all');
   if (keys.length < 2 || keys.length > 10) return false;
   const image = await getMenuImage();
   const carousel = new Carousel(sock)
-    .setCaption('📚 *All Commands* — pick a category to open it.')
+    .setBody('📚 *All Commands* — pick a category to open it.')
     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
   for (const key of keys) {
-    carousel.card({
-      image,
-      title: LABELS[key] || key,
-      caption: categoryCaption(key, groups, prefix),
-      nativeFlow: [{ text: '▶ Open', id: prefix + 'menu ' + key }],
+    carousel.card(cb => {
+      cb.image(image);
+      cb.title(LABELS[key] || key);
+      cb.text(categoryCaption(key, groups, prefix));
+      cb.button('▶ Open', prefix + 'menu ' + key);
     });
   }
   await carousel.send(jid, { quoted: m });
@@ -199,7 +206,7 @@ export default {
 
     if (selected) {
       if (selected === 'all' || selected === 'allcmd' || selected === 'allcmds') {
-        // Richer first: a category carousel (Dnuz Carousel builder). Any
+        // Richer first: a category carousel (Kurosaki Carousel builder). Any
         // failure — too few categories, image or send error — falls back
         // to the plain text list below, which is the proven path.
         try {

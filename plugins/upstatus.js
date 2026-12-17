@@ -1,6 +1,6 @@
 // GOD VOIP MD — HD WhatsApp Status uploader
 // Reply to an image/video with: .upstatus Your title here
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+import { downloadContentFromMessage, generateWAMessage } from 'kurosaki-baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 function unwrap(message) {
@@ -47,10 +47,10 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-// Build the audience as normal phone-number JIDs. sendStatus() passes
-// statusJidList into Baileys' native relay/device-resolution pipeline, which
-// handles PN/LID mapping itself. Do not inject the sender's own LID or build a
-// mixed, hand-crafted LID audience here.
+// Build the audience from the synced contacts cache. Prefer the LID when
+// WhatsApp supplied one, otherwise the PN JID. The audience is passed to
+// relayMessage as statusJidList (see the send block below); the sender's
+// own IDs are excluded.
 function resolveStatusJidList(sock) {
   const sources = [sock.contacts, sock.store?.contacts].filter(Boolean);
   const entries = [];
@@ -97,7 +97,7 @@ function resolveStatusJidList(sock) {
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
-// sendStatus() only proves the stanza was written to the socket, not that
+// relayMessage() only proves the stanza was written to the socket, not that
 // WhatsApp accepted it — so a dropped/rejected status still reports
 // "Uploaded" (fake success). Arm this BEFORE sending and wait for the
 // server ack for the sent message id: a clean ack means accepted, an ack
@@ -201,12 +201,26 @@ export default {
         throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
       }
 
-      // Use the package's documented statusJidList interface. Baileys performs
-      // its own device discovery and PN/LID routing inside sendStatus().
+      // Kurosaki has NO sock.sendStatus — hand-roll the status send the way
+      // Baileys does it internally: generateWAMessage('status@broadcast')
+      // builds + uploads the media, then relayMessage fans it out to the
+      // audience. addressing_mode 'lid' (384ddc2 logic): on LID-migrated
+      // accounts a LID sender identity + PN participants + no addressing_mode
+      // is rejected with server ack error 400. relayMessage throws if
+      // statusJidList is empty — guarded above by the viewers.length check.
       const ackWaiter = createAckWaiter(sock);
       let sent;
       try {
-        sent = await sock.sendStatus(payload, { statusJidList: viewers });
+        const fullMsg = await generateWAMessage('status@broadcast', payload, {
+          userJid: sock.user?.id,
+          upload: sock.waUploadToServer,
+        });
+        await sock.relayMessage('status@broadcast', fullMsg.message, {
+          messageId: fullMsg.key.id,
+          statusJidList: viewers,
+          additionalAttributes: { addressing_mode: 'lid' },
+        });
+        sent = fullMsg;
       } catch (sendError) {
         ackWaiter.cancel();
         throw sendError;

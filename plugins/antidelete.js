@@ -2,7 +2,7 @@
 // Caches ordinary incoming messages and their media locally before a revoke event.
 // View-once content is deliberately excluded.
 import mongoose from 'mongoose';
-import { downloadContentFromMessage } from '@dnuzi/baileys';
+import { downloadContentFromMessage } from 'kurosaki-baileys';
 import fs from 'node:fs';
 import path from 'node:path';
 
