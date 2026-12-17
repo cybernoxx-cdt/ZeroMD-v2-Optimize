@@ -1,22 +1,17 @@
-// Zero MD — reply-based WhatsApp Status uploader.
-// Reply to a photo/video (including image/video sent as a document), then use .ups [caption].
+// GOD VOIP MD — HD WhatsApp Status uploader
+// Reply to an image/video with: .upstatus Your title here
 import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
-
 function unwrap(message) {
   let current = message || {};
   for (let i = 0; i < 10; i++) {
-    const next = current.ephemeralMessage?.message ||
-      current.viewOnceMessageV2?.message ||
-      current.viewOnceMessage?.message ||
-      current.documentWithCaptionMessage?.message;
+    const next = current.ephemeralMessage?.message || current.viewOnceMessageV2?.message || current.viewOnceMessage?.message || current.documentWithCaptionMessage?.message;
     if (!next) break;
     current = next;
   }
   return current;
 }
-
 function getContext(message) {
   const inner = unwrap(message);
   for (const type of ['extendedTextMessage', 'imageMessage', 'videoMessage', 'documentMessage', 'audioMessage']) {
@@ -25,7 +20,6 @@ function getContext(message) {
   }
   return null;
 }
-
 function getMedia(message) {
   const inner = unwrap(message);
   if (inner.imageMessage) return { type: 'image', node: inner.imageMessage };
@@ -33,102 +27,72 @@ function getMedia(message) {
   if (inner.documentMessage) {
     const node = inner.documentMessage;
     const mime = String(node.mimetype || '').toLowerCase();
+    // Documents use WhatsApp's document media key/type even when their MIME is image/* or video/*.
     if (mime.startsWith('image/')) return { type: 'image', downloadType: 'document', node };
     if (mime.startsWith('video/')) return { type: 'video', downloadType: 'document', node };
+    return { type: 'document', node };
   }
   return null;
 }
-
 async function download(node, type) {
-  if (!node?.url && !node?.directPath) throw new Error('Media download path not found. Please resend the media.');
+  if (!node?.url && !node?.directPath) throw new Error('Media download path එක හමු වුණේ නැහැ.');
   const stream = await downloadContentFromMessage(node, type);
-  const chunks = [];
-  let total = 0;
+  const chunks = []; let total = 0;
   for await (const part of stream) {
     total += part.length;
-    if (total > MAX_MEDIA_BYTES) throw new Error('Media file exceeds the 100 MB limit.');
+    if (total > MAX_MEDIA_BYTES) throw new Error('Media file එක 100 MB සීමාව ඉක්මවා ඇත.');
     chunks.push(Buffer.from(part));
   }
   const buffer = Buffer.concat(chunks);
-  if (!buffer.length) throw new Error('Downloaded media is empty.');
+  if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-
-function normalizeJid(value) {
-  return typeof value === 'string' ? value.replace(/:\\d+(?=@)/, '') : '';
-}
-
 function getViewers(sock) {
-  const sources = [sock.contacts, sock.store?.contacts, sock.contactStore].filter(Boolean);
-  const ownRaw = normalizeJid(sock.user?.id || sock.user?.jid || '');
-  const ownNumber = String(sock.user?.id || sock.user?.phoneNumber || '')
-    .split('@')[0].split(':')[0].replace(/\\D/g, '');
-  const ownJids = new Set([ownRaw, ownNumber ? ownNumber + '@s.whatsapp.net' : ''].filter(Boolean));
-  const jids = new Set();
-
-  for (const source of sources) {
-    const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-    for (const [key, contact] of entries) {
-      const jid = normalizeJid(contact?.id || contact?.jid || key);
-      if (!jid || ownJids.has(jid) || jid.startsWith('status@')) continue;
-      if (jid.endsWith('@s.whatsapp.net')) jids.add(jid);
-    }
-  }
-
-  return [...jids];
+  const source = sock.contacts || sock.store?.contacts || {};
+  const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
+  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
+  const jids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@'));
+  return [...new Set(jids)];
 }
-
-
-
 function titleFrom(args) {
-  return (Array.isArray(args) ? args.join(' ') : String(args || ''))
-    .replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
+  return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
-
 export default {
-  name: 'upstatus',
-  aliases: ['ups', 'statusup'],
-  desc: 'Upload a replied photo or video to WhatsApp Status',
+  name: 'upstatus', aliases: ['ups', 'statusup'],
+  desc: 'Upload a replied photo/video to WhatsApp Status in original quality with a title',
   ownerOnly: true,
   async run(ctx) {
     const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;
     if (!isOwner && !isSudo) return reply('❌ Owner only.');
-    if (!sock || typeof sock.sendStatus !== 'function') return reply('❌ This Baileys connection does not support sendStatus().');
-
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-    if (!media) {
-      return reply('📤 *WHATSAPP STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා .ups යවන්න. Caption එකක් අවශ්‍ය නම් command එකට පසුව ලියන්න.\n\nExamples:\n.ups My New Photo\n.ups Night Vibes 🌙\n\nPhoto/video එක document විදිහට එව්වත් support කරනවා.');
-    }
-
+    if (!media) return reply('📤 *HD STATUS UPLOADER*\n\nPhoto/video එකකට reply කරලා title එකත් එක්ක command එක යවන්න.\n\nExamples:\n.upstatus My New Photo\n.upstatus Night Vibes 🌙\n\nImage/video files document විදිහට එව්වත් support කරනවා.');
+    if (media.type === 'document') return reply('❌ මේ document එක image/video එකක් නෙවෙයි. PDF හෝ වෙනත් document එකක් photo/video status එකක් විදිහට upload කරන්න බැහැ.');
     const title = titleFrom(args);
     try {
       await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }).catch(() => {});
       const buffer = await download(media.node, media.downloadType || media.type);
       const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
+      const caption = title ? { caption: title } : {};
       const payload = media.type === 'image'
-        ? { image: buffer, mimetype: mime, ...(title ? { caption: title } : {}) }
-        : { video: buffer, mimetype: mime, gifPlayback: false, ...(title ? { caption: title } : {}) };
-
-      // Use the JID list accumulated from synced contacts, chats, and
-      // direct message activity. Do not block status upload waiting for
-      // a contacts-sync event that may never be emitted by this socket.
+        ? { image: buffer, mimetype: mime, ...caption }
+        : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
       const viewers = getViewers(sock);
       if (!viewers.length) {
-        throw new Error('No recipient JIDs are available yet. Open or receive a direct chat with your WhatsApp contacts, then retry.');
+        throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
       }
 
+      // @dnuzi/baileys documents sendStatus() for status stories.
+      // Do not fall back to a fabricated self-JID or a normal chat send.
       const sent = await sock.sendStatus(payload, { statusJidList: viewers });
-      if (!sent?.key?.id) throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
-
+      if (!sent?.key?.id) {
+        throw new Error('WhatsApp did not return a status message ID; upload cannot be confirmed.');
+      }
       await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => {});
-      return reply('✅ *WhatsApp Status Uploaded*' +
-        (title ? '\n📝 *Caption:* ' + title : '') +
-        '\n📁 *Type:* ' + (media.type === 'image' ? 'Photo' : 'Video') +
-        '\n✦ Original media quality preserved where WhatsApp allows.');
+      return reply('✅ *WhatsApp Status Uploaded*' + (title ? '\n📝 *Title:* ' + title : '') + '\n🖼️ *Type:* ' + (media.type === 'image' ? 'HD Photo' : 'HD Video') + '\n✦ Original media quality preserved where WhatsApp allows.');
     } catch (error) {
       await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => {});
       return reply('❌ *Status upload failed:* ' + String(error?.message || error).slice(0, 240));
     }
-  },
+  }
 };
