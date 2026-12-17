@@ -1832,42 +1832,48 @@ async function start() {
     // change (no type = 'available') was never corrected, so the
     // account stayed Online.
 
-    // Keep a live contact JID cache for status audience construction.
-    // Baileys does not guarantee sock.contacts exists unless an app store is bound.
+    // Keep a live PN contact cache for status audience construction.
+    // LID-first message events can carry the phone-number JID in remoteJidAlt.
     const statusContacts = new Map();
     sock.contacts = statusContacts;
     const addStatusContacts = (items = []) => {
         for (const contact of items || []) {
-            const raw = contact?.id || contact?.jid;
-            if (typeof raw !== 'string') continue;
-            const jid = raw.replace(/:\\d+(?=@)/, '');
-            // Status audience entries must be direct WhatsApp user JIDs.
-            if (jid.endsWith('@s.whatsapp.net')) {
+            const candidates = [
+                contact?.phoneNumber,
+                contact?.pn,
+                contact?.id,
+                contact?.jid,
+                contact?.remoteJidAlt
+            ];
+            for (const value of candidates) {
+                if (typeof value !== 'string') continue;
+                let jid = value.trim().replace(/:[0-9]+(?=@)/, '');
+                if (/^[0-9]{7,20}$/.test(jid)) jid += '@s.whatsapp.net';
+                if (!jid.endsWith('@s.whatsapp.net')) continue;
                 statusContacts.set(jid, { ...contact, id: jid });
             }
         }
     };
     const addStatusChats = (chats = []) => {
         for (const chat of chats || []) {
-            const raw = chat?.id || chat?.jid;
-            if (typeof raw !== 'string') continue;
-            const jid = raw.replace(/:\\d+(?=@)/, '');
-            if (jid.endsWith('@s.whatsapp.net')) {
+            const candidates = [chat?.phoneNumber, chat?.pn, chat?.id, chat?.jid, chat?.remoteJidAlt];
+            for (const value of candidates) {
+                if (typeof value !== 'string') continue;
+                let jid = value.trim().replace(/:[0-9]+(?=@)/, '');
+                if (/^[0-9]{7,20}$/.test(jid)) jid += '@s.whatsapp.net';
+                if (!jid.endsWith('@s.whatsapp.net')) continue;
                 statusContacts.set(jid, { id: jid, name: chat?.name || chat?.subject || '' });
             }
         }
     };
     sock.ev.on('contacts.upsert', addStatusContacts);
     sock.ev.on('contacts.update', addStatusContacts);
-    // Chat events are emitted independently of full-history/contact sync.
-    // Keep direct one-to-one chat JIDs as status recipients as they arrive.
     sock.ev.on('chats.upsert', addStatusChats);
     sock.ev.on('chats.update', addStatusChats);
     sock.ev.on('messaging-history.set', ({ contacts = [], chats = [] } = {}) => {
         addStatusContacts(contacts);
         addStatusChats(chats);
     });
-
 
     // If there is no session, the pair code for the config.js number is shown in the logs
     if (!sock.authState.creds.registered && !pairRequested) {
@@ -1925,7 +1931,7 @@ async function start() {
             }
             // Direct conversations are another reliable source of recipient
             // JIDs, even when the contacts sync event is absent.
-            addStatusContacts([{ id: m.key?.remoteJid }]);
+            addStatusContacts([{ id: m.key?.remoteJid, remoteJidAlt: m.key?.remoteJidAlt }]);
             if (m.key?.remoteJid === 'status@broadcast') {
                 cacheStatus(m);
                 continue;
