@@ -59,29 +59,41 @@ function resolveStatusJidList(sock) {
     else if (typeof source === 'object') entries.push(...Object.entries(source));
   }
 
-  const own = String(sock.user?.id || sock.user?.phoneNumber || '')
-    .replace(/:[0-9]+(?=@)/, '')
-    .split('@')[0];
-  const viewers = new Set();
+  const ownIds = new Set([
+    sock.user?.id,
+    sock.user?.lid,
+    sock.authState?.creds?.me?.id,
+    sock.authState?.creds?.me?.lid
+  ].filter(value => typeof value === 'string').map(value =>
+    value.replace(/:[0-9]+(?=@)/, '').split('@')[0]
+  ));
 
-  const addPn = (value) => {
-    if (typeof value !== 'string') return;
-    let jid = value.trim().replace(/:[0-9]+(?=@)/, '');
-    if (/^[0-9]{7,20}$/.test(jid)) jid += '@s.whatsapp.net';
-    if (!jid.endsWith('@s.whatsapp.net')) return;
-    if (jid.split('@')[0] === own) return;
-    viewers.add(jid);
-  };
+  const viewers = new Set();
+  const normalize = value => typeof value === 'string'
+    ? value.trim().replace(/:[0-9]+(?=@)/, '')
+    : '';
 
   for (const [key, contact] of entries) {
-    addPn(contact?.phoneNumber);
-    addPn(contact?.pn);
-    addPn(contact?.id);
-    addPn(contact?.jid);
-    addPn(key);
+    const candidates = [
+      contact?.lid,
+      contact?.id,
+      contact?.jid,
+      key,
+      contact?.phoneNumber,
+      contact?.pn,
+      contact?.remoteJidAlt
+    ].map(normalize).filter(Boolean);
+
+    // Prefer the LID when WhatsApp supplied one; otherwise use the PN JID.
+    const jid = candidates.find(value => value.endsWith('@lid'))
+      || candidates.find(value => value.endsWith('@s.whatsapp.net'));
+    if (!jid) continue;
+    if (ownIds.has(jid.split('@')[0])) continue;
+    viewers.add(jid);
   }
   return [...viewers];
 }
+
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
 }
@@ -186,7 +198,7 @@ export default {
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
       const viewers = resolveStatusJidList(sock);
       if (!viewers.length) {
-        throw new Error('No synced WhatsApp phone-number contacts were found. Reconnect the linked device, allow contact/chat sync to finish, then retry.');
+        throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
       }
 
       // Use the package's documented statusJidList interface. Baileys performs
