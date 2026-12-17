@@ -257,6 +257,72 @@ const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
 let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 
+// Connect notice delivery — returns true only when a message actually
+// went out. Three attempts, richest first: Button + image, Button plain,
+// then plain text (the last resort always works while the socket is open).
+// The old code set connectNoticeSent = true even when every attempt
+// failed, so one failed send permanently silenced the connect message.
+const CONNECT_BODY = '⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin';
+const CONNECT_FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
+async function sendConnectNotice(sock, selfJid) {
+    try {
+        const connectButtons = new B.Button(sock)
+            .setBody(CONNECT_BODY)
+            .setFooter(CONNECT_FOOTER)
+            .setImage(CONNECT_IMAGE_URL)
+            .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
+            .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
+        await connectButtons.send(selfJid);
+        return true;
+    } catch (e) {
+        console.log('Connect Button with image failed, retrying plain:', e?.message || e);
+    }
+    try {
+        const plainButtons = new B.Button(sock)
+            .setBody(CONNECT_BODY)
+            .setFooter(CONNECT_FOOTER)
+            .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
+            .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
+        await plainButtons.send(selfJid);
+        return true;
+    } catch (e2) {
+        console.log('Connect Button failed, retrying plain text:', e2?.message || e2);
+    }
+    try {
+        await sock.sendMessage(selfJid, { text: CONNECT_BODY });
+        return true;
+    } catch (e3) {
+        console.log('Connect notice failed (all 3 attempts):', e3?.message || e3);
+        return false;
+    }
+}
+
+// Retry the connect notice after a delay when every attempt failed.
+// The guard is only set on success, so a reconnect retries too.
+let connectRetryCount = 0;
+let connectRetryTimer = null;
+function scheduleConnectRetry(sock, selfJid) {
+    if (connectNoticeSent || connectRetryCount >= 3) return;
+    connectRetryCount++;
+    if (connectRetryTimer) clearTimeout(connectRetryTimer);
+    connectRetryTimer = setTimeout(async () => {
+        if (connectNoticeSent) return;
+        console.log(`${SESSION_LABEL} 🔄 Retrying connect notice (attempt ${connectRetryCount + 1}/4)...`);
+        try {
+            const sent = await sendConnectNotice(sock, selfJid);
+            if (sent) {
+                connectNoticeSent = true;
+                console.log(`${SESSION_LABEL} 📬 Connect notice sent to ${selfJid}`);
+            } else {
+                scheduleConnectRetry(sock, selfJid);
+            }
+        } catch {
+            scheduleConnectRetry(sock, selfJid);
+        }
+    }, 30000);
+    if (typeof connectRetryTimer.unref === 'function') connectRetryTimer.unref();
+}
+
 async function loadSettings() {
     try {
         if (dbOn()) {
@@ -1865,43 +1931,18 @@ async function start() {
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.
             // Never route this notification to configured owner numbers.
-            // Keep the process-level guard so reconnects do not send duplicate cards.
+            // The guard is set ONLY on a successful send — a failed send
+            // retries after 30s (up to 3 times) and again on reconnect.
             if (!connectNoticeSent) {
                 const rawSelfJid = sock.user?.id || sock.user?.jid || '';
                 const selfJid = String(rawSelfJid).replace(/:[0-9]+(?=@)/, '');
                 if (selfJid && selfJid.includes('@')) {
-                    // Connect message is Button only now — the old image +
-                    // caption + nativeFlow card was removed (it drops in the
-                    // self-chat; Button renders there).
-                    try {
-                        // Button (legacy reply buttons) below the connect card —
-                        // nativeFlow drops in the self-chat, Button renders there.
-                        // Image fetch is retried without it so the buttons still
-                        // arrive even if the image host is unreachable.
-                        try {
-                            const connectButtons = new B.Button(sock)
-                                .setBody('⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin')
-                                .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                                .setImage(CONNECT_IMAGE_URL)
-                                .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
-                                .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
-                            await connectButtons.send(selfJid);
-                        } catch (e) {
-                            console.log('Connect Button with image failed, retrying plain:', e.message);
-                            try {
-                                const plainButtons = new B.Button(sock)
-                                    .setBody('⚡ *ZERO MD v2 — Connected* ⚡\n\n✅ Bot is now online and ready!\n\n🤖 Version: v2.0.0 • Optimized\n📡 Engine: Dnuz Baileys\n🎙️ VoIP Calls: Ready\n⚡ Response: Ultra Fast\n\n📋 Tap MENU below to begin')
-                                    .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                                    .reply('📋 𝐌𝐄𝐍𝐔', `${prefix}menu`)
-                                    .reply('🌧️ 𝐀𝐋𝐈𝐕𝐄', `${prefix}alive`);
-                                await plainButtons.send(selfJid);
-                            } catch (e2) {
-                                console.log('Connect Button failed:', e2.message);
-                            }
-                        }
+                    const sent = await sendConnectNotice(sock, selfJid).catch(() => false);
+                    if (sent) {
                         connectNoticeSent = true;
-                    } catch (e) {
-                        console.log('Connect notice delivery failed:', e.message);
+                        console.log(`${SESSION_LABEL} 📬 Connect notice sent to ${selfJid}`);
+                    } else {
+                        scheduleConnectRetry(sock, selfJid);
                     }
                 } else {
                     console.log(`${SESSION_LABEL} ⚠️ Own WhatsApp JID unavailable; connect notice skipped.`);
