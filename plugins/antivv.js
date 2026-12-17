@@ -2,11 +2,11 @@
 // When a view-once message arrives (any chat the bot can read), download
 // the media and forward it to the bot session's own connected-number
 // inbox — the SAME destination as manual .vv. Nothing is ever forwarded
-// to any other chat. Owner-only toggle, DEFAULT OFF.
+// to any other chat. Owner-only toggle, DEFAULT ON.
 //   .antivv on | off | status
-//   .vv — manual recovery: reply to a view-once message (v2 had no .vv
-//   command; this file adds it so the manual flow exists alongside the
-//   automatic one).
+//   .vv — manual recovery: reply to a view-once message. Fully silent:
+//   no emoji react, no text — the recovered media goes to the inbox
+//   only, nothing is sent to the invoking chat either way.
 //
 // Recovery uses the library's view-once path first: the arrival cache
 // (sock.getViewOnce) and sock.downloadViewOnce, with a direct
@@ -32,7 +32,7 @@ const Setting = mongoose.models.Setting || mongoose.model('Setting', new mongoos
     value: mongoose.Schema.Types.Mixed,
 }, { collection: 'settings', autoIndex: true }));
 
-let enabledCache = { value: false, checkedAt: 0 };
+let enabledCache = { value: true, checkedAt: 0 };
 const hookedSockets = new WeakSet();
 
 const clean = (value, max = 300) => String(value ?? '')
@@ -67,19 +67,22 @@ async function readEnabled(force = false) {
     try {
         if (mongoose.connection.readyState === 1) {
             const row = await Setting.findOne({ key: 'antivv:enabled' }).lean();
-            enabledCache = { value: row ? row.value === true : false, checkedAt: Date.now() };
+            // DEFAULT ON: no stored row means enabled. A stored `false`
+            // (owner ran `.antivv off`) is still respected.
+            enabledCache = { value: row ? row.value !== false : true, checkedAt: Date.now() };
             return enabledCache.value;
         }
         if (fs.existsSync(SETTINGS_FILE)) {
             const data = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
-            enabledCache = { value: data.enabled === true, checkedAt: Date.now() };
+            enabledCache = { value: data.enabled !== false, checkedAt: Date.now() };
             return enabledCache.value;
         }
     } catch (error) {
         console.log('[ANTIVV] Settings read failed:', error?.message || error);
     }
-    enabledCache = { value: false, checkedAt: Date.now() };
-    return false;
+    // No stored setting anywhere — default ON.
+    enabledCache = { value: true, checkedAt: Date.now() };
+    return true;
 }
 
 async function writeEnabled(value) {
@@ -289,43 +292,27 @@ const vvCommand = {
     desc: 'Recover a replied view-once message to your inbox (.vv)',
     category: 'owner',
     ownerOnly: true,
-    reactEmojis: ['👁️', '✨'],
-    // Emoji reply ONLY: no text message ever leaves this command — the
-    // result is a single react on the invoking message (👁️ = recovered
-    // to your inbox, ❌ = could not recover). The dispatcher must not
-    // add a second (random-pool) react on top of it.
+    // FULLY SILENT: no emoji react, no text message — the recovered
+    // media goes to the connected-number inbox on success and nothing
+    // is sent to the invoking chat either way. noStickerReaction keeps
+    // the dispatcher from adding a random-pool react on top of it.
     noStickerReaction: true,
 
     async run(ctx) {
-        const { sock, jid, m } = ctx;
-        const react = (emoji) => sock.sendMessage(jid, { react: { text: emoji, key: m.key } }).catch(() => {});
+        const { sock, m } = ctx;
         const source = quotedViewOnceOf(ctx);
-        if (!source) {
-            await react('❌');
-            return;
-        }
+        if (!source) return;
         const content = unwrapMessage(source.message);
         const media = mediaOf(content);
-        if (!media) {
-            await react('❌');
-            return;
-        }
+        if (!media) return;
         try {
             // The cached original is a full WAMessage, so the library's
             // downloadViewOnce can use it directly; the arrival cache
             // (getViewOnce) is tried first inside downloadViewOnceBuffer.
             const recovered = await downloadViewOnceBuffer(sock, source, media);
-            const sent = await forwardViewOnce(sock, source, recovered, recovered.buffer);
-            if (!sent) {
-                await react('❌');
-                return;
-            }
-            // Success: emoji react only — the recovered media went to the
-            // connected-number inbox, nothing is sent to the invoking chat.
-            await react('👁️');
+            await forwardViewOnce(sock, source, recovered, recovered.buffer);
             return;
         } catch (error) {
-            await react('❌');
             return;
         }
     },
