@@ -3,7 +3,12 @@
 //  Pair code (logs) → session saved in MongoDB • Auto call + .vcall / .acall (multi-call, auto convert)
 // ============================================================
 
-import * as B from 'kurosaki-baileys';
+import makeWASocket, {
+    useMultiFileAuthState,
+    DisconnectReason,
+    makeCacheableSignalKeyStore,
+    Browsers,
+} from 'supunfernando-vip-baileys';
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
@@ -124,19 +129,14 @@ const SESSION_LABEL = process.env.SESSION_INDEX ? `[Session ${process.env.SESSIO
 console.log(`${SESSION_LABEL} 🧩 ${config.botName} starting`);
 
 // ================= BAILEYS EXPORTS =================
-const pick = (name) => B[name] ?? B.default?.[name] ?? B.default?.default?.[name];
-
-const makeWASocket =
-    typeof B.default === 'function' ? B.default :
-    typeof B.default?.default === 'function' ? B.default.default :
-    pick('makeWASocket');
-
-const useMultiFileAuthState = pick('useMultiFileAuthState');
-const DisconnectReason = pick('DisconnectReason');
-const makeCacheableSignalKeyStore = pick('makeCacheableSignalKeyStore');
-
-if (typeof useMultiFileAuthState !== 'function') {
-    console.log('❌ Kurosaki Baileys exports missing useMultiFileAuthState:', Object.keys(B));
+// supunfernando-vip-baileys: direct named imports (ESM, main
+// lib/index.js). The package ships NO key/license validation in
+// socket.js (no SUPUN_KEY/vipKey/licenseKey anywhere) — do NOT add a
+// `key` option to makeWASocket. If the socket throws "Unauthorized"
+// at runtime, that is a library-side blocker to report, not something
+// to work around with a key.
+if (typeof makeWASocket !== 'function' || typeof useMultiFileAuthState !== 'function') {
+    console.log('❌ supunfernando-vip-baileys exports missing makeWASocket/useMultiFileAuthState');
     process.exit(1);
 }
 
@@ -259,8 +259,8 @@ const DEFAULT_MENU_IMAGE = 'https://file.dnuz.top/4bo96s.jpg';
 let CONNECT_IMAGE_URL = DEFAULT_CONNECT_IMAGE;
 let MENU_IMAGE_URL = DEFAULT_MENU_IMAGE;
 
-// Connect notice delivery lives in lib/connect-notice.js (Kurosaki
-// Button card, richest first, then image card, then text; the guard is
+// Connect notice delivery lives in lib/connect-notice.js (Button
+// card, richest first, then image card, then text; the guard is
 // set ONLY on a successful send). CONNECT_IMAGE_URL below is still the
 // per-session image override consumed by loadSettings() and the plugin
 // state — the helper receives it via opts at the call site.
@@ -445,10 +445,10 @@ function watchCall(call, label) {
 }
 
 
-// Kurosaki Call has no native numeric state — the adapter fakes one
-// (2 ringing / 5 connecting / 6 connected / 0 ended; see
+// The library's VoIP Call has no native numeric state — the adapter
+// fakes one (2 ringing / 5 connecting / 6 connected / 0 ended; see
 // lib/kurosaki-voip.js). States 4 (AcceptSent) / 5 (AcceptReceived) never
-// occur as such on Kurosaki — the adapter maps Connecting to 5, so the
+// occur as such — the adapter maps Connecting to 5, so the
 // "answered" branch below still fires; the 'connected' event covers it.
 function watchCallState(call, onState) {
     let last = -1;
@@ -568,8 +568,8 @@ async function armAutoHangup(call, file, label, startNow = false, totalDurationM
         void startMediaTimer();
     }
 }
-// Incoming-call playback is handled by the Kurosaki adapter via
-// lib/kurosaki-voip.js (playIncoming → AudioPlayer/VideoPlayer).
+// Incoming-call playback is handled by the VoIP adapter
+// (lib/kurosaki-voip.js: playIncoming → AudioPlayer/VideoPlayer).
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -676,14 +676,14 @@ const debouncedSave = () => {
 // ================= VOIP =================
 const handled = new Set();      // calls already played / playing (prevents duplicates)
 const accepting = new Set();
-let VOIP = null;                // current Kurosaki VoIP adapter (set after connect)
+let VOIP = null;                // current VoIP adapter (set after connect)
 let SCREENER = null;            // Sinhala AI call screener (set after VoIP setup)
-let voipInitPromise = null;     // resolves only after the Kurosaki VoIP client connects
+let voipInitPromise = null;     // resolves only after the VoIP client connects
 let voipRetryTimer = null;      // C4: retries VoIP setup 60s after a failure
 let dialStartQueue = Promise.resolve(); // serialize call-slot checks so parallel targets cannot race
 
 function getActiveVoipCalls(voip) {
-    // Kurosaki tracks live calls in the adapter (its own Set); up to
+    // The adapter tracks live calls in its own Set; up to
     // maxConcurrentCalls can be live.
     return typeof voip?.activeCount === 'function' ? voip.activeCount() : 0;
 }
@@ -704,7 +704,7 @@ function queueVoipDial(voip, number, file, kind) {
     const task = dialStartQueue.then(async () => {
         await waitForVoipSlot(voip);
         if (VOIP !== voip) throw new Error('VoIP connection changed before dialing.');
-        // Kurosaki call: the media file (and video track for .vcall) comes
+        // Adapter call: the media file (and video track for .vcall) comes
         // from the same converted file; the adapter plays the playlist in
         // order and hangs up when it ends (autoEnd) or the watchdog hangs up.
         return voip.call(number, file, kind);
@@ -723,7 +723,7 @@ function markCallEnded(callId, reason = '') {
 }
 
 // Answer incoming one-to-one calls and play the configured/.tourl media
-// through the Kurosaki adapter (acceptIncoming returns a PendingCall shim;
+// through the VoIP adapter (acceptIncoming returns a PendingCall shim;
 // playIncoming swaps real media in — see lib/kurosaki-voip.js).
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
@@ -834,8 +834,11 @@ async function testUdpConnectivity() {
 }
 
 async function setupVoip(sock) {
-    // Kurosaki has a built-in CallManager (sock.calls) — no @roamhq/wrtc
-    // relay, no tcToken, no native module beyond node-datachannel.
+    // supunfernando-vip-baileys has a built-in VoIP engine (sock.voip —
+    // VoipClient / WaVoipCoordinator, no @roamhq/wrtc relay, no tcToken,
+    // no native module beyond node-datachannel). The adapter
+    // (lib/kurosaki-voip.js) owns that engine; index.js only drives it
+    // through the adapter's onIncoming/acceptIncoming API.
     // ffmpeg/ffprobe only (already on PATH via start()).
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
     // Fire-and-forget: the verdict lands in the log, it never blocks VoIP.
@@ -892,18 +895,26 @@ async function setupVoip(sock) {
         SCREENER = null;
     }
 
-    // Incoming offers arrive on `sock.calls` ('incoming') — that is the
-    // ONLY offer path. `sock.ev.on('call')` ALSO fires an 'offer' for the
-    // same call, so the ev handler below handles ONLY terminate/reject/
-    // timeout and IGNORES offers; answering from both would double-handle
-    // (and the second accept would fail: the offer stops ringing once
-    // the first accept starts). The adapter's acceptIncoming() answers
-    // via its ringing-offer registry (see lib/kurosaki-voip.js).
+    // Incoming offers — the ONLY offer path — arrive through the
+    // adapter's onIncoming(). Under the new library that is
+    // `sock.voip.onIncoming()`: after `sock.voip.listen()` connects the
+    // VoipClient, WaVoipCoordinator emits 'call_incoming' per ringing
+    // offer and the listener receives
+    // { callId, jid, creator, isVideo, canAccept, info }. The adapter
+    // normalises that into its own shape ({ id, caller/from, isVideo,
+    // isGroup, groupJid }); the handler below accepts BOTH shapes, so a
+    // pass-through adapter shape also works. `sock.ev.on('call')` ALSO
+    // fires an 'offer' for the same call, so the ev handler below
+    // handles ONLY terminate/reject/timeout and IGNORES offers;
+    // answering from both would double-handle (and the second accept
+    // would fail: the offer stops ringing once the first accept
+    // starts). The adapter's acceptIncoming() answers via its
+    // ringing-offer registry (see lib/kurosaki-voip.js).
     voip.onIncoming(async (incoming) => {
         try {
-            const callId = incoming?.id;
+            const callId = incoming?.callId ?? incoming?.id;
             if (!callId) return;
-            const from = incoming.caller || incoming.from;
+            const from = incoming?.jid ?? incoming.caller ?? incoming.from;
             // Group calls are intentionally never auto-accepted.
             if (incoming.isGroup || incoming.groupJid || String(from || '').endsWith('@g.us')) {
                 console.log('⏭️ Group call ignored (one-to-one calls only):', callId);
@@ -1029,7 +1040,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     const voip = VOIP;
     // `prepared` is one converted item, or an ARRAY of them (a playlist —
     // saved .tourl stack or several command URLs). A playlist dials once
-    // and the Kurosaki adapter plays the items in order in that same call.
+    // and the adapter plays the items in order in that same call.
     const items = Array.isArray(prepared) ? prepared : [prepared];
     if (kind === 'video' && items.some(item => item.kind !== 'video')) {
         throw new Error('Video call requires MP4 video files; media conversion did not produce video.');
@@ -1050,10 +1061,10 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     return call;
 }
 
-// Kurosaki TRUE group call (.gcall plugin): one shared call — every
-// group member rings into it and members hear each other (see
-// lib/kurosaki-voip.js). If the server rejects the group offer with 427,
-// the manager falls back to a call link (linkFallback: true). Same
+// supunfernando-vip-baileys TRUE group call (.gcall plugin): one shared
+// call — every group member rings into it and members hear each other
+// (see lib/kurosaki-voip.js). If the server rejects the group offer with
+// 427, the manager falls back to a call link (linkFallback: true). Same
 // conversion / limits as one-to-one manual calls.
 async function dialGroup(groupJid, url) {
     const voip = await waitForVoip();
@@ -1094,7 +1105,7 @@ async function handleDial(sock, m, jid, kind, rawArgs, reply) {
     const input = rawArgs.join(' ').trim();
     // Strip ALL media URLs FIRST, then parse numbers from the remainder (L9):
     // a URL's digits (ports, paths, query strings) must never be mistaken
-    // for phone numbers. Several URLs = a playlist: the Kurosaki adapter
+    // for phone numbers. Several URLs = a playlist: the adapter
     // plays them in order in one call (max 5, see resolveDialPlaylist).
     const urls = [...new Set(input.match(/https?:\/\/\S+/gi) || [])];
     let numberPart = input;
@@ -1359,7 +1370,7 @@ async function executeCommand(sock, m) {
     const isPing = name === 'c-ping' && arg === undefined;
     const isVcall = name === 'vcall';
     const isAcall = name === 'acall';
-    // In-call controls (Kurosaki Call features, owner-only): mute the mic,
+    // In-call controls (VoIP Call features, owner-only): mute the mic,
     // silence media playback, send an emoji reaction on the live call, or
     // upgrade an audio call to video. They act on the currently active call.
     const isCallMute = name === 'call-mute';
@@ -1538,8 +1549,9 @@ async function executeCommand(sock, m) {
             // also renders there, so either way he can tap a mode).
             const cardBody = `📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
             try {
-                // Kurosaki renamed Dnuz `.reply()` to `.addReply()`.
-                const { Button } = await import('kurosaki-baileys');
+                // Button is imported statically from
+                // supunfernando-vip-baileys (top of file); `.addReply()`
+                // is the reply-button builder.
                 const modeButtons = new Button(sock)
                     .setTitle('✨ Zero MD — Mode Config')
                     .setBody(cardBody)
@@ -1554,12 +1566,12 @@ async function executeCommand(sock, m) {
                 const card = `✨ *Zero MD — Mode Config*\n\n${cardBody}\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
                 try { await sendReply(sock, jid, { text: card }, m); } catch {}
                 try {
-                    // Kurosaki has no conversion branch for the old friendly
-                    // list shape ({text, title, footer, buttonText,
-                    // sections}), so the fallback list is a Button with a
-                    // native single_select instead — still tappable.
-                    const { Button: ListButton } = await import('kurosaki-baileys');
-                    const modeList = new ListButton(sock)
+                    // The library has no conversion branch for the old
+                    // friendly list shape ({text, title, footer,
+                    // buttonText, sections}), so the fallback list is a
+                    // Button with a native single_select instead —
+                    // still tappable.
+                    const modeList = new Button(sock)
                         .setTitle('✨ Zero MD — Mode Config')
                         .setBody('👇 Choose a mode from the list below.')
                         .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
@@ -1587,7 +1599,7 @@ async function executeCommand(sock, m) {
         return;
     }
 
-    // In-call controls on the currently active call (owner-only, Kurosaki
+    // In-call controls on the currently active call (owner-only, VoIP
     // Call features — mute / silence / react / upgrade-to-video). Silence
     // pauses the outgoing media player (the mic stays live unless muted);
     // react is a group-call control and may fail on a 1:1 call; video
@@ -1790,20 +1802,34 @@ async function start() {
         logger,
         mediaCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // Kurosaki has no Browsers.android() (only ubuntu/macOS/baileys/
-        // windows/appropriate) — but the browser option is just a
-        // [platform, browser, version] tuple: socket.js builds the
-        // companion platform id + client string from it, with no
-        // validation against the Browsers object. Android is the class
-        // that RECEIVES view-once media: WhatsApp withholds view-once
-        // media from web/desktop-class devices (macOS/Windows/Ubuntu),
-        // which is why AntiVV/.vv never saw any media to capture (the
-        // live test answered the old NOTE: macOS does NOT receive it).
-        // The v2 session was originally paired under Android (Dnuz era)
-        // and survived the Android→macOS change live, so the reverse
-        // change is safe. If the bot fails to connect after this, revert
-        // to B.Browsers.macOS('Chrome').
-        browser: ['Android', 'Chrome', '11'],
+        // Auto-reconnect + status/view-once options (supunfernando-vip
+        // library, lib/Socket/index.js): the socket is a reconnectable
+        // proxy — transient closes are re-dialled internally with
+        // backoff (1s, doubling to 30s, unlimited attempts), so
+        // index.js must NOT create a second socket on a transient
+        // close (see the connection.update handler below). Terminal
+        // closes (401 loggedOut, 440 connectionReplaced, badSession)
+        // are NOT auto-retried by the library and still exit 78.
+        autoReconnect: true,
+        reconnectInitialDelayMs: 1000,
+        reconnectMaxDelayMs: 30000,
+        maxReconnectAttempts: Infinity,
+        statusAutoSeen: true,
+        statusAutoReact: '❤️',
+        viewOnceCache: true,
+        // Browser identity is picked by the library's
+        // resolveAutoAndroidBrowser: a fresh (unregistered) session
+        // pairs as a browser (macOS — pairing is rejected under an
+        // Android identity), and a registered session reconnects as an
+        // Android Phone. Android is the class that RECEIVES view-once
+        // media: WhatsApp withholds view-once media from
+        // web/desktop-class devices (macOS/Windows/Ubuntu), which is
+        // why AntiVV/.vv never saw any media to capture. No explicit
+        // `browser` is passed — an explicit tuple would override this
+        // resolver entirely. If the bot fails to connect after this,
+        // revert to `browser: Browsers.macOS('Chrome')`.
+        autoAndroidIdentity: true,
+        // browser: Browsers.macOS('Chrome'), // revert to this if connect fails
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
@@ -1984,9 +2010,17 @@ async function start() {
             });
         }, 60000);
     };
-    sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+    sock.ev.on('connection.update', async ({ connection, lastDisconnect, reconnectFailed, isReconnecting, reconnectAttempt, reconnectDelayMs }) => {
         // Ignore late events from a socket replaced during reconnect.
         if (ACTIVE_SOCKET !== sock || generation !== socketGeneration) return;
+        if (connection === 'connecting' && isReconnecting) {
+            // Library auto-reconnect in progress (same proxy socket,
+            // internal backoff) — nothing for index.js to do but wait
+            // for 'open'.
+            console.log(`${SESSION_LABEL} 🔁 Library auto-reconnect attempt ${reconnectAttempt ?? '?'} in ${reconnectDelayMs != null ? Math.ceil(reconnectDelayMs / 1000) + 's' : '…'}`);
+            console.log('BOT_STATE=reconnecting');
+            return;
+        }
         if (connection === 'open') {
             starting = false;
             connectedAt = Date.now();
@@ -2132,15 +2166,32 @@ async function start() {
                 }
             }
             starting = false;
-            if (!reconnectTimer) {
-                reconnectAttempts++;
-                const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
-                console.log(`${SESSION_LABEL} 🔁 Reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
-                reconnectTimer = setTimeout(() => {
-                    reconnectTimer = null;
-                    start().catch(e => { starting = false; console.log('Restart error:', e.message); });
-                }, delay);
+            // Reconnectable socket (autoReconnect: true): transient
+            // closes are re-dialled INSIDE the library with its own
+            // backoff (reconnectInitialDelayMs 1s, doubling to
+            // reconnectMaxDelayMs 30s, unlimited attempts) under the
+            // SAME proxy socket, and the next 'open' re-runs VoIP setup
+            // (voipReady was reset above). Creating a second socket
+            // here via start() would race the library's replacement
+            // socket and cause a 401 stream conflict — so do NOT
+            // schedule start() for a transient close.
+            if (reconnectFailed) {
+                // Library exhausted its attempts (impossible with
+                // maxReconnectAttempts: Infinity — this is only a
+                // safety net if the cap is ever lowered). Fall back to
+                // index.js's own reconnect-policy backoff.
+                if (!reconnectTimer) {
+                    reconnectAttempts++;
+                    const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
+                    console.log(`${SESSION_LABEL} 🔁 Library reconnect exhausted; reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
+                    reconnectTimer = setTimeout(() => {
+                        reconnectTimer = null;
+                        start().catch(e => { starting = false; console.log('Restart error:', e.message); });
+                    }, delay);
+                }
+                return;
             }
+            console.log(`${SESSION_LABEL} 🔁 Transient close — library auto-reconnect handling it (same socket, backoff 1s→30s); waiting for 'open'.`);
         }
     });
 }
