@@ -47,12 +47,30 @@ async function download(node, type) {
   if (!buffer.length) throw new Error('Media file එක හිස්.');
   return buffer;
 }
-function getViewers(sock) {
+function getViewers(sock, config) {
   const source = sock.contacts || sock.store?.contacts || {};
   const entries = source instanceof Map ? [...source.entries()] : Object.entries(source);
-  const own = String(sock.user?.id || sock.user?.phoneNumber || '').split(':')[0];
-  const jids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net') && jid !== own && !jid.startsWith('status@'));
-  return [...new Set(jids)];
+  // Contacts may be stored as @s.whatsapp.net or @lid — accept both.
+  const jids = entries.map(([jid, contact]) => contact?.id || jid).filter(jid => typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid')) && !jid.startsWith('status@'));
+  const out = [...new Set(jids)];
+  // Fallback: sock.contacts is only filled by contacts.upsert /
+  // messaging-history.set, so it can be empty right after a restart
+  // (that is the "contact list has not synced yet" failure). The owner
+  // number and the bot number are always known, so the audience is
+  // never empty.
+  const toJid = (n) => {
+    const d = String(n || '').replace(/\D/g, '');
+    return d ? d + '@s.whatsapp.net' : null;
+  };
+  for (const n of (config?.owners || [])) { const j = toJid(n); if (j && !out.includes(j)) out.push(j); }
+  const botJid = toJid(config?.number);
+  if (botJid && !out.includes(botJid)) out.push(botJid);
+  // Last resort: the bot's own connected JID (always known after connect).
+  const ownRaw = String(sock.user?.id || sock.user?.phoneNumber || '');
+  const ownNum = ownRaw.split(':')[0].split('@')[0].replace(/\D/g, '');
+  const ownJid = ownNum ? ownNum + '@s.whatsapp.net' : null;
+  if (ownJid && !out.includes(ownJid)) out.push(ownJid);
+  return out;
 }
 function titleFrom(args) {
   return (Array.isArray(args) ? args.join(' ') : String(args || '')).replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
@@ -62,7 +80,7 @@ export default {
   desc: 'Upload a replied photo/video to WhatsApp Status in original quality with a title',
   ownerOnly: true,
   async run(ctx) {
-    const { sock, jid, m, args, reply, isOwner, isSudo } = ctx;
+    const { sock, jid, m, args, reply, isOwner, isSudo, config } = ctx;
     if (!isOwner && !isSudo) return reply('❌ Owner only.');
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
@@ -77,7 +95,7 @@ export default {
       const payload = media.type === 'image'
         ? { image: buffer, mimetype: mime, ...caption }
         : { video: buffer, mimetype: mime, gifPlayback: false, ...caption };
-      const viewers = getViewers(sock);
+      const viewers = getViewers(sock, config);
       if (!viewers.length) {
         throw new Error('WhatsApp contact list has not synced yet. Wait for contact sync after reconnecting, then try again.');
       }
