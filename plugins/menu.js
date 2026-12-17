@@ -1,4 +1,4 @@
-import { Carousel } from 'kurosaki-baileys';
+import { Button, Carousel } from 'supunfernando-vip-baileys';
 import { sendReply, sendButton } from '../lib/reply.js';
 import { sendNativeMenuIntro, getMenuImage } from '../lib/menu-media.js';
 
@@ -161,17 +161,18 @@ function categoryCaption(key, groups, prefix) {
   return text.length > 220 ? text.slice(0, 217) + '…' : (text || 'No commands yet.');
 }
 
-// `.menu all` as a Kurosaki Carousel (one card per category, image + Open
-// button). Falls back to the plain text list whenever the carousel cannot
-// be built or sent — the text list is the proven path and must never be
-// lost to a richer card.
-// Kurosaki notes (verified against lib/Modded/message_builder.js):
-// - Carousel has NO setCaption — the caption is setBody().
-// - Cards use the fluent .card(cb => ...) form; the callback receives a
-//   CardBuilder with image()/title()/text()/button() (NOT setImage/
-//   setTitle/setBody/addReply — those do not exist on CardBuilder).
-// - addCard() throws unless each card header hasMediaAttachment, so every
-//   card carries the menu image.
+// `.menu all` as a Supun Fernando VIP Baileys Carousel (one card per
+// category, image + Open button). Falls back to the plain text list
+// whenever the carousel cannot be built or sent — the text list is the
+// proven path and must never be lost to a richer card.
+// Library notes (verified against lib/MessageBuilder/index.js):
+// - Carousel has NO .card(cb) helper and no CardBuilder — each card is
+//   built with the Button builder (.toCard()) and added with addCard().
+// - Carousel inherits setBody()/setFooter() from BaseBuilder.
+// - A card's header must carry media: addCard() throws unless
+//   header.hasMediaAttachment, so every card carries the menu image
+//   (Button.setImage(buffer) sets it).
+// - Button.setTitle() is the card header title; setBody() is the card text.
 async function sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups) {
   const keys = orderedCategoryKeys(groups).filter(key => key !== 'all');
   if (keys.length < 2 || keys.length > 10) return false;
@@ -180,12 +181,13 @@ async function sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups)
     .setBody('📚 *All Commands* — pick a category to open it.')
     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
   for (const key of keys) {
-    carousel.card(cb => {
-      cb.image(image);
-      cb.title(LABELS[key] || key);
-      cb.text(categoryCaption(key, groups, prefix));
-      cb.button('▶ Open', prefix + 'menu ' + key);
-    });
+    const card = await new Button(sock)
+      .setTitle(LABELS[key] || key)
+      .setBody(categoryCaption(key, groups, prefix))
+      .setImage(image)
+      .addReply('▶ Open', prefix + 'menu ' + key)
+      .toCard();
+    carousel.addCard(card);
   }
   await sendButton(carousel, jid, m);
   return true;
@@ -207,9 +209,10 @@ export default {
 
     if (selected) {
       if (selected === 'all' || selected === 'allcmd' || selected === 'allcmds') {
-        // Richer first: a category carousel (Kurosaki Carousel builder). Any
-        // failure — too few categories, image or send error — falls back
-        // to the plain text list below, which is the proven path.
+        // Richer first: a category carousel (Supun Fernando VIP Baileys
+        // Carousel builder). Any failure — too few categories, image or
+        // send error — falls back to the plain text list below, which is
+        // the proven path.
         try {
           if (await sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups)) return;
         } catch (error) {

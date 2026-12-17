@@ -10,7 +10,7 @@
 // image is unavailable, and the voice note is still optional (its failure
 // never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
-import { Button } from 'kurosaki-baileys';
+import { Button } from 'supunfernando-vip-baileys';
 import { sendReply, sendButton } from '../lib/reply.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
@@ -163,12 +163,13 @@ export default {
         // max(image, audio + convert) instead of the sum of both.
         await warmupAssets();
 
-        // Kurosaki Button builder — the Dnuz-style `{ image, caption,
-        // nativeFlow }` sendMessage shape does NOT exist in Kurosaki:
-        // sendMessage silently drops the nativeFlow, so the card arrived
-        // as image + text with NO buttons (reported live 2026-12-17).
-        // The Button builder (addCopy/addUrl/addReply) is the only path
-        // that renders buttons — same as the connect notice + menu card.
+        // Supun Fernando VIP Baileys Button builder — the Dnuz-style
+        // `{ image, caption, nativeFlow }` sendMessage shape does NOT exist
+        // in this library either: sendMessage silently drops the
+        // nativeFlow, so the card arrived as image + text with NO buttons
+        // (reported live 2026-12-17). The Button builder
+        // (addCopy/addUrl/addReply) is the only path that renders buttons
+        // — same as the connect notice + menu card.
         try {
             const btn = new Button(sock)
                 .setBody(caption)
