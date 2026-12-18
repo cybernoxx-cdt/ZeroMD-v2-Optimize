@@ -43,7 +43,14 @@
 //  - sock.sendStatus(content, recipientJids, options) is real
 //    (lib/Socket/messages-send.js ~2217). options.audience ===
 //    'close_friends' adds statusAudienceMetadata; otherwise the
-//    recipient JID list IS the audience.
+//    recipient JID list IS the audience. options.additionalAttributes
+//    flow through sendMessage into relayMessage and are spread into
+//    the stanza attrs — postStatus uses this to set
+//    addressing_mode: 'lid' (2026-12-18 server-400 fix: on
+//    LID-migrated accounts a LID sender identity + PN participants
+//    with no addressing_mode is rejected with ack 400 — Kurosaki
+//    commit 384ddc2; the library sets addressing_mode only for
+//    groups, never for status).
 //  - Text-status font / background / text colour are SEND OPTIONS
 //    (lib/Utils/messages.js ~1640: options.font /
 //    options.backgroundColor / options.textColor), passed as the 3rd
@@ -377,10 +384,29 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     if (deviceCount === 0) {
         throw new Error('No devices found for your contacts (USync returned none). WhatsApp would reject the status (479). Let contacts finish syncing, then retry.');
     }
+    // ADDRESSING FIX (2026-12-18, server ack 400): on LID-migrated
+    // accounts the server rejects a status stanza whose sender identity
+    // is LID but which carries PN participants and no addressing_mode
+    // (proven in the Kurosaki era, commit 384ddc2 — the hand-rolled
+    // relayMessage passed additionalAttributes: { addressing_mode: 'lid' }).
+    // The Supun library sets addressing_mode only for GROUPS, never for
+    // status, so it must be passed explicitly: sendStatus spreads options
+    // into sendMessage, which passes options.additionalAttributes to
+    // relayMessage, which spreads them into the stanza attrs. The old
+    // Supun upstatus worked without it only because its audience was
+    // synced contacts (LID JIDs); the owner-PN-only fallback audience
+    // exposed the missing attribute. Only set it when the account is
+    // actually LID-migrated (meLid exists).
+    const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid;
+    const payloadType = payload?.image ? 'image' : payload?.video ? 'video' : payload?.audio ? 'audio' : 'text';
+    const sendOptions = meLid
+        ? { ...options, additionalAttributes: { ...(options.additionalAttributes || {}), addressing_mode: 'lid' } }
+        : options;
+    console.log('[STATUS] Posting ' + payloadType + ' status to ' + viewers.length + ' viewer(s): ' + viewers.join(', ') + ' | addressing_mode: ' + (meLid ? 'lid' : 'none') + ' | options: ' + Object.keys(sendOptions).join(','));
     const ackWaiter = createAckWaiter(sock);
     let sent;
     try {
-        sent = await sock.sendStatus(payload, viewers, options);
+        sent = await sock.sendStatus(payload, viewers, sendOptions);
     } catch (sendError) {
         ackWaiter.cancel();
         throw sendError;
@@ -391,6 +417,9 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     }
     const ack = await ackWaiter.wait(sent.key.id, 15000);
     if (!ack.ok) {
+        if (String(ack.error) === '400') {
+            console.log('[STATUS] Server rejected the status (400). Audience: ' + viewers.join(', ') + ' | payload: ' + payloadType + ' | options: ' + JSON.stringify(sendOptions) + ' | meLid: ' + (meLid || 'none'));
+        }
         if (ack.error === 'timeout') throw new Error('WhatsApp did not confirm the status (no server ack within 15s). Not uploaded.');
         if (ack.error === 'no-ack-channel') throw new Error('Could not verify the status upload (no ack channel). Not confirmed as uploaded.');
         throw new Error('WhatsApp rejected the status (server ack error ' + ack.error + '). Not uploaded.');
