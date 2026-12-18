@@ -128,6 +128,25 @@ function trimCache() {
 }
 
 let lastAntideleteWarnAt = 0;
+// SPEED (Finding 7): bound background media downloads so they cannot
+// saturate the runner's link while a command reply is in flight.
+// Max 2 concurrent downloads; the rest wait in a small queue. The
+// cache still works — it just cannot hog the connection.
+const MAX_CONCURRENT_DOWNLOADS = 2;
+let activeDownloads = 0;
+const downloadQueue = [];
+function acquireDownloadSlot() {
+  if (activeDownloads < MAX_CONCURRENT_DOWNLOADS) {
+    activeDownloads++;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => downloadQueue.push(resolve));
+}
+function releaseDownloadSlot() {
+  activeDownloads = Math.max(0, activeDownloads - 1);
+  const next = downloadQueue.shift();
+  if (next) { activeDownloads++; next(); }
+}
 async function downloadMedia(node, type) {
   // Media without a media key can never decrypt (deleted/stale or a
   // protocol-only message): skip silently instead of logging bad-decrypt.
@@ -135,17 +154,22 @@ async function downloadMedia(node, type) {
     throw Object.assign(new Error('No media key'), { silent: true });
   }
   if (!node?.url && !node?.directPath) throw new Error('No media download path');
-  const stream = await downloadContentFromMessage(node, type);
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    const part = Buffer.from(chunk);
-    size += part.length;
-    if (size > MAX_MEDIA_BYTES) throw new Error('Media exceeds the 64 MB anti-delete cache limit');
-    chunks.push(part);
+  await acquireDownloadSlot();
+  try {
+    const stream = await downloadContentFromMessage(node, type);
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of stream) {
+      const part = Buffer.from(chunk);
+      size += part.length;
+      if (size > MAX_MEDIA_BYTES) throw new Error('Media exceeds the 64 MB anti-delete cache limit');
+      chunks.push(part);
+    }
+    if (!size) throw new Error('Empty media stream');
+    return Buffer.concat(chunks, size);
+  } finally {
+    releaseDownloadSlot();
   }
-  if (!size) throw new Error('Empty media stream');
-  return Buffer.concat(chunks, size);
 }
 
 async function cacheMessage(sock, message) {

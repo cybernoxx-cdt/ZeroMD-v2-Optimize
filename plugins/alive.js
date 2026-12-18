@@ -170,34 +170,52 @@ export default {
         // (reported live 2026-12-17). The Button builder
         // (addCopy/addUrl/addReply) is the only path that renders buttons
         // — same as the connect notice + menu card.
-        try {
+        // Build the card. NOTE (Finding 1, corrected): the image stays
+        // the cached Buffer, NOT the URL. The Button builder calls
+        // prepareWAMessageMedia with ONLY { upload } — it never passes
+        // the socket's mediaCache — so a URL here would be re-downloaded
+        // AND re-uploaded on every .alive. The in-memory Buffer at
+        // least skips the re-download. (The voice note below DOES go
+        // through plain sendMessage, where the mediaCache works, so it
+        // is URL-based.)
+        const buildCard = (image) => {
             const btn = new Button(sock)
                 .setBody(caption)
                 .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-            if (cachedImage) btn.setImage(cachedImage);
+            if (image) btn.setImage(image);
             if (number) btn.addCopy('📋 Copy Owner Number', `+${number}`);
             if (waLink) btn.addUrl('💬 Open WhatsApp', waLink);
             btn.addReply('🏓 Ping Test', `${prefix}ping`);
             btn.addReply('📜 Command Menu', `${prefix}menu`);
-            await sendButton(btn, jid, m);
+            return btn;
+        };
+        try {
+            await sendButton(buildCard(cachedImage), jid, m);
         } catch (error) {
             console.warn('[ALIVE CARD] Button card failed; sending text fallback:', error?.message || error);
             await sendReply(sock, jid, { text: caption }, m);
         }
 
-        // Voice note is an optional second message, sent from the cached
-        // pre-converted OGG — no download, no ffmpeg, no waiting.
-        // Its failure must not cancel the Alive card (already sent).
+        // Voice note is optional and must not gate the command — fire it
+        // in the background (Finding 3). URL-based so the library's
+        // mediaCache reuses it after the first upload (Finding 1); the
+        // cached Buffer is the fallback if the URL send fails.
         if (cachedVoice) {
-            try {
-                await sendReply(sock, jid, {
-                    audio: cachedVoice,
-                    mimetype: 'audio/ogg; codecs=opus',
-                    ptt: true,
-                }, m);
-            } catch (error) {
-                console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
-            }
+            void sendReply(sock, jid, {
+                audio: { url: ALIVE_AUDIO_URL },
+                mimetype: 'audio/ogg; codecs=opus',
+                ptt: true,
+            }, m).catch(async () => {
+                try {
+                    await sendReply(sock, jid, {
+                        audio: cachedVoice,
+                        mimetype: 'audio/ogg; codecs=opus',
+                        ptt: true,
+                    }, m);
+                } catch (error) {
+                    console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
+                }
+            });
         }
     },
 };

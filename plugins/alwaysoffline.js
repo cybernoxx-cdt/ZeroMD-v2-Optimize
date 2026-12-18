@@ -128,7 +128,16 @@ function setOffline(sid, val) { global._alwaysOfflineMap[sid] = val; }
 // Keeps the bot offline on every incoming message. Guard is per-socket
 // (a WeakSet): start() runs on every reconnect with a NEW socket, so a
 // once-ever module flag would lose the hook after the first reconnect.
-const _hookedConns = new WeakSet();
+//
+// SPEED (Finding 8): the re-assert used to fire on EVERY incoming
+// message, adding one stanza per message to the same socket's send
+// queue (and queueing serially in a busy group). 'unavailable' is a
+// persistent state — re-asserting it for every single message is
+// redundant. Debounce per chat: at most once per 5 s per remoteJid.
+// The on-connect and on-toggle asserts are untouched (they are the
+// ones that actually correct the leak).
+const _lastPresenceAt = new Map();
+const PRESENCE_DEBOUNCE_MS = 5000;
 
 export function registerOfflineHook(conn, sid = 'main') {
     if (!conn || _hookedConns.has(conn)) return;
@@ -137,9 +146,14 @@ export function registerOfflineHook(conn, sid = 'main') {
     conn.ev.on('messages.upsert', async ({ messages }) => {
         if (!isOffline(sid)) return;
         for (const msg of messages) {
-            if (!msg.key?.remoteJid) continue;
+            const jid = msg.key?.remoteJid;
+            if (!jid) continue;
+            const now = Date.now();
+            const last = _lastPresenceAt.get(jid) || 0;
+            if (now - last < PRESENCE_DEBOUNCE_MS) continue;
+            _lastPresenceAt.set(jid, now);
             try {
-                await conn.sendPresenceUpdate('unavailable', msg.key.remoteJid);
+                await conn.sendPresenceUpdate('unavailable', jid);
             } catch (_) {}
         }
     });
