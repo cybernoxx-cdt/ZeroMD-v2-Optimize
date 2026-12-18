@@ -2,10 +2,14 @@
 // statusmention.js and channelstatus.js — all three are removed).
 //
 //   .status            — category menu (Button card, 3 replies)
-//   .stext <text> [--font NAME] [--bg #hex] [--color #hex]
-//   .simage            — reply to an image (or give a URL) + caption
-//   .svideo            — reply to a video (or give a URL) + caption
-//   .svoice            — reply to an audio / voice note
+//   .upstatus          — THE upload command: text, photo, video and
+//                        voice note ALL in one (HD, no quality drop).
+//                        .upstatus <text> [--font NAME] [--bg #hex]
+//                        [--color #hex] | reply to a photo/video/
+//                        voice note | .upstatus <media-url> [caption]
+//                        (the old separate .stext / .simage / .svideo /
+//                        .svoice commands were removed 2026-12-18 at
+//                        the user's word — one command does it all)
 //   .smention @947... <text>
 //   .ssticker <type> <args>  — reply to an image/video
 //   .sgroup <group-jid-or-name> <text>
@@ -242,6 +246,17 @@ function createAckWaiter(sock) {
 }
 
 // --- audience resolution (ported from upstatus.js, owner-PN fix) --------
+// OWNER NUMBER (2026-12-18): config.number is BOT_NUMBER first — the
+// bot's OWN session number, not the owner — so it must never be used as
+// the owner. The owner is config.owners[0], then config.number, then the
+// hardcoded owner number. Using config.number directly made the
+// audience empty (the bot's own number is filtered out as "own") and
+// every status failed with "No synced WhatsApp contacts".
+export function resolveOwnerNumber(config) {
+    const fromOwners = Array.isArray(config?.owners) ? config.owners[0] : null;
+    const digits = String(fromOwners || config?.number || '94707085822').replace(/[^0-9]/g, '');
+    return digits || '94707085822';
+}
 export function resolveStatusJidList(sock, ownerPn) {
     const sources = [sock.contacts, sock.store?.contacts].filter(Boolean);
     const entries = [];
@@ -344,9 +359,13 @@ async function writeSetting(key, value) {
 // --- shared post flow: USync pre-flight + ack + echo + ✅ ---------------
 async function postStatus(ctx, payload, options = {}, viewersOverride) {
     const { sock, jid, m, config, getCachedStatus } = ctx;
-    const viewers = viewersOverride ?? resolveStatusJidList(sock, config?.number);
+    let viewers = viewersOverride ?? resolveStatusJidList(sock, resolveOwnerNumber(config));
     if (!viewers.length) {
-        throw new Error('No synced WhatsApp contacts (PN or LID) were found. Let WhatsApp finish syncing chats and contacts, then retry.');
+        // NEVER fail with "no contacts": the owner can always see his own
+        // status, so fall back to owner-only rather than erroring out.
+        const ownerJid = resolveOwnerNumber(config) + '@s.whatsapp.net';
+        console.log('[STATUS] Audience empty (no synced contacts) — falling back to owner-only:', ownerJid);
+        viewers = [ownerJid];
     }
     let deviceCount = -1;
     try {
@@ -453,16 +472,16 @@ async function sendStatusMenu(ctx, which) {
     let body;
     let buttons;
     if (which === 'post') {
-        body = '📝 *POST STATUS*\n\nPick a type — or type the command directly:\n\n'
-            + '▫️ ' + p + 'stext <text> — styled text status\n'
-            + '▫️ ' + p + 'simage — reply to a photo (or give a URL)\n'
-            + '▫️ ' + p + 'svideo — reply to a video (or give a URL)\n'
-            + '▫️ ' + p + 'svoice — reply to a voice note\n'
+        body = '📝 *POST STATUS*\n\nOne command uploads everything — text, photo, video, voice (HD, no quality drop):\n\n'
+            + '▫️ ' + p + 'upstatus <text> — styled text status\n'
+            + '▫️ ' + p + 'upstatus — reply to a photo / video / voice note\n'
+            + '▫️ ' + p + 'upstatus <image-or-video-url> [caption] — post from a link\n'
+            + '▫️ ' + p + 'upstatus <text> --font NAME --bg #hex --color #hex\n'
             + '▫️ ' + p + 'smention @947... <text> — mention users';
         buttons = [
-            ['📝 Text', p + 'stext'],
-            ['🖼️ Photo', p + 'simage'],
-            ['🎬 Video', p + 'svideo'],
+            ['📤 Upload Status', p + 'upstatus'],
+            ['📣 Mention', p + 'smention'],
+            ['👥 Group Status', p + 'sgroup'],
         ];
     } else if (which === 'style') {
         body = '🎨 *STYLE & AUDIENCE*\n\nPick one — or type the command directly:\n\n'
@@ -513,30 +532,31 @@ async function sendStatusMenu(ctx, which) {
     }
 }
 
-// --- media status shared by .simage / .svideo / .ssticker ---------------
-async function quotedOrUrlMedia(ctx, wanted, usage) {
+// --- quoted / URL media of ANY type, for .upstatus -----------------------
+// Accepts image, video or audio (quoted or from a URL) and returns
+// { buffer, mime, type, caption }. HD: the buffer goes straight to
+// sendStatus — no re-encode, no resize, no quality drop.
+async function quotedOrUrlAnyMedia(ctx) {
     const { m, args = [] } = ctx;
     const context = getContext(m?.message);
     const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
     if (media) {
-        if (media.type === 'document') throw new Error('This document is not an image or video. A PDF or other document cannot be posted as a status.');
-        if (media.type !== wanted) throw new Error('Reply to a ' + wanted + ' for this command.' + (usage ? '\n\n' + usage : ''));
+        if (media.type === 'document') throw new Error('Documents cannot be posted as a status — reply to a photo, video or voice note instead.');
         const buffer = await downloadBuffer(media.node, media.downloadType || media.type);
-        return { buffer, mime: String(media.node.mimetype || (wanted === 'image' ? 'image/jpeg' : 'video/mp4')), caption: clean(args.join(' '), 500) };
+        const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : media.type === 'video' ? 'video/mp4' : 'audio/ogg; codecs=opus'));
+        return { buffer, mime, type: media.type, caption: clean(args.join(' '), 500) };
     }
     const url = String(args[0] || '').trim();
     if (/^https?:\/\//i.test(url)) {
         const { buffer, mime } = await downloadUrlMedia(url);
-        const isImage = mime.startsWith('image/');
-        const isVideo = mime.startsWith('video/');
-        if (wanted === 'image' && !isImage) throw new Error('That URL is not an image (' + (mime || 'unknown type') + ').');
-        if (wanted === 'video' && !isVideo) throw new Error('That URL is not a video (' + (mime || 'unknown type') + ').');
-        return { buffer, mime: mime || (wanted === 'image' ? 'image/jpeg' : 'video/mp4'), caption: clean(args.slice(1).join(' '), 500) };
+        const type = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : null;
+        if (!type) throw new Error('That URL is not an image, video or audio file (' + (mime || 'unknown type') + ').');
+        return { buffer, mime: mime || (type === 'image' ? 'image/jpeg' : type === 'video' ? 'video/mp4' : 'audio/ogg; codecs=opus'), type, caption: clean(args.slice(1).join(' '), 500) };
     }
     return null;
 }
 
-// --- font / colour flags for .stext --------------------------------------
+// --- font / colour flags for .upstatus text ---------------------------------
 const FONT_NAMES = {
     system: StatusFont.SYSTEM,
     system_text: StatusFont.SYSTEM_TEXT,
@@ -601,87 +621,54 @@ const statusCommand = {
     },
 };
 
-const stextCommand = {
-    name: 'stext',
-    aliases: ['statustext', 'textstatus'],
-    desc: 'Post a styled text status (.stext <text> [--font NAME] [--bg #hex] [--color #hex])',
+const upstatusCommand = {
+    name: 'upstatus',
+    aliases: ['statusupload'],
+    desc: 'Post a status — text, photo, video or voice note, all in one (.upstatus <text> | reply to media | .upstatus <media-url> [caption])',
     category: 'status',
     ownerOnly: true,
-    reactEmojis: ['📝', '✨'],
+    reactEmojis: ['📤', '✨'],
     async run(ctx) {
+        const p = ctx.prefix || '.';
+        const usage = '📤 *UPLOAD STATUS*\n\nOne command — text, photo, video or voice note (HD, no quality drop):\n\n'
+            + p + 'upstatus <text> — styled text status\n'
+            + p + 'upstatus <text> --font NAME --bg #hex --color #hex\n'
+            + p + 'upstatus — reply to a photo / video / voice note (caption optional)\n'
+            + p + 'upstatus <image-or-video-or-audio-url> [caption]\n\n'
+            + 'Fonts: system, system_text, fb_script, system_bold, morningbreeze, calistoga, exo2, courierprime\n'
+            + 'Example: ' + p + 'upstatus Good morning! --font system_bold --bg #1a2b3c';
+        // 1) Quoted media or a media URL wins over plain text.
+        let media;
+        try {
+            media = await quotedOrUrlAnyMedia(ctx);
+        } catch (error) {
+            return ctx.reply('❌ ' + String(error?.message || error).slice(0, 240));
+        }
+        if (media) {
+            try {
+                // HD: the downloaded buffer goes straight to sendStatus —
+                // no re-encode, no resize, no quality drop.
+                const payload = media.type === 'image'
+                    ? { image: media.buffer, mimetype: media.mime, ...(media.caption ? { caption: media.caption } : {}) }
+                    : media.type === 'video'
+                        ? { video: media.buffer, mimetype: media.mime, gifPlayback: false, ...(media.caption ? { caption: media.caption } : {}) }
+                        : { audio: media.buffer, mimetype: media.mime, ptt: true };
+                await postStatus(ctx, payload);
+            } catch (error) {
+                return failPost(ctx, error);
+            }
+            return;
+        }
+        // 2) Plain text (with optional --font / --bg / --color flags).
         let parsed;
         try {
             parsed = parseTextFlags(ctx.args);
         } catch (error) {
             return ctx.reply('❌ ' + error.message);
         }
-        if (!parsed.text) {
-            return ctx.reply('📝 *TEXT STATUS*\n\nUsage: ' + (ctx.prefix || '.') + 'stext <text> [--font NAME] [--bg #hex] [--color #hex]\n\nFonts: system, system_text, fb_script, system_bold, morningbreeze, calistoga, exo2, courierprime\nExample: ' + (ctx.prefix || '.') + 'stext Good morning! --font system_bold --bg #1a2b3c');
-        }
+        if (!parsed.text) return ctx.reply(usage);
         try {
             await postStatus(ctx, { text: parsed.text }, parsed.options);
-        } catch (error) {
-            return failPost(ctx, error);
-        }
-    },
-};
-
-function mediaCommand(wanted, usage) {
-    return {
-        name: wanted === 'image' ? 'simage' : 'svideo',
-        aliases: wanted === 'image' ? ['statusimage', 'imagestatus'] : ['statusvideo', 'videostatus'],
-        desc: wanted === 'image'
-            ? 'Post an image status (.simage — reply to a photo, or give a URL)'
-            : 'Post a video status (.svideo — reply to a video, or give a URL)',
-        category: 'status',
-        ownerOnly: true,
-        reactEmojis: wanted === 'image' ? ['🖼️', '✨'] : ['🎬', '✨'],
-        async run(ctx) {
-            let media;
-            try {
-                media = await quotedOrUrlMedia(ctx, wanted, usage);
-            } catch (error) {
-                return ctx.reply('❌ ' + String(error?.message || error).slice(0, 240));
-            }
-            if (!media) {
-                return ctx.reply(usage);
-            }
-            try {
-                const payload = wanted === 'image'
-                    ? { image: media.buffer, mimetype: media.mime, ...(media.caption ? { caption: media.caption } : {}) }
-                    : { video: media.buffer, mimetype: media.mime, gifPlayback: false, ...(media.caption ? { caption: media.caption } : {}) };
-                await postStatus(ctx, payload);
-            } catch (error) {
-                return failPost(ctx, error);
-            }
-        },
-    };
-}
-const simageCommand = mediaCommand('image',
-    '🖼️ *IMAGE STATUS*\n\nReply to a photo with an optional caption, or give an image URL:\n.simage\n.simage My caption here\n.simage https://example.com/photo.jpg My caption');
-const svideoCommand = mediaCommand('video',
-    '🎬 *VIDEO STATUS*\n\nReply to a video with an optional caption, or give a video URL:\n.svideo\n.svideo My caption here\n.svideo https://example.com/clip.mp4 My caption');
-
-const svoiceCommand = {
-    name: 'svoice',
-    aliases: ['statusvoice', 'voicestatus'],
-    desc: 'Post a voice-note status (.svoice — reply to an audio/voice note)',
-    category: 'status',
-    ownerOnly: true,
-    reactEmojis: ['🎙️', '✨'],
-    async run(ctx) {
-        const context = getContext(ctx.m?.message);
-        const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-        if (!media || media.type !== 'audio') {
-            return ctx.reply('🎙️ *VOICE STATUS*\n\nReply to an audio or voice note with:\n' + (ctx.prefix || '.') + 'svoice');
-        }
-        try {
-            const buffer = await downloadBuffer(media.node, 'audio');
-            await postStatus(ctx, {
-                audio: buffer,
-                mimetype: String(media.node.mimetype || 'audio/ogg; codecs=opus'),
-                ptt: true,
-            });
         } catch (error) {
             return failPost(ctx, error);
         }
@@ -708,7 +695,7 @@ const smentionCommand = {
             // mention is a normal status whose content carries
             // contextInfo.mentionedJid. The mentioned users are added to
             // the audience so the mention reaches them.
-            const viewers = resolveStatusJidList(ctx.sock, ctx.config?.number);
+            const viewers = resolveStatusJidList(ctx.sock, resolveOwnerNumber(ctx.config));
             for (const jid of jids) if (!viewers.includes(jid)) viewers.push(jid);
             await postStatus(ctx, { text: body, contextInfo: { mentionedJid: jids } }, {}, viewers);
         } catch (error) {
@@ -1088,10 +1075,7 @@ const schlistCommand = {
 
 export default [
     statusCommand,
-    stextCommand,
-    simageCommand,
-    svideoCommand,
-    svoiceCommand,
+    upstatusCommand,
     smentionCommand,
     sstickerCommand,
     sgroupCommand,
