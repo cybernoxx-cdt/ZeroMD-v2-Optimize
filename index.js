@@ -1811,13 +1811,18 @@ async function start() {
         userDevicesCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
         // SPEED (ultra-low-latency): the library's preset disables the
-        // background work that queues sends behind it — full history
-        // sync, init queries, high-quality link previews, presence
-        // bursts — so a command's reply goes out immediately instead of
-        // waiting behind a startup sync. `syncFullHistory: false` is
-        // set explicitly (the preset alone would not override the
-        // `true` below). The bot only acts on NEW incoming messages;
-        // it never reads back old history, so nothing is lost.
+        // background work that queues sends behind it — init queries,
+        // high-quality link previews, presence bursts — so a command's
+        // reply goes out immediately instead of waiting behind a startup
+        // sync. `syncFullHistory` is TRUE on purpose (it overrides the
+        // preset's false): the Status feature NEEDS the contacts list.
+        // With syncFullHistory false, WhatsApp never sends the full
+        // history, `sock.contacts` stays empty, the status audience is
+        // PN-only, and the server 479s the status (Dec 18). Full sync
+        // makes startup slower (one-time per run) but commands stay fast,
+        // and contacts arrive with their LID mappings — the shape the
+        // status audience needs. The bot still only acts on NEW incoming
+        // messages; it never reads back old history.
         // `emitOwnEvents: true` is kept explicitly: the preset would
         // turn it off, but the message cache / antidelete relies on
         // seeing the bot's own sent messages.
@@ -1867,7 +1872,7 @@ async function start() {
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
         markOnlineOnConnect: false,
-        syncFullHistory: false,
+        syncFullHistory: true,
         ...(NUMBER.startsWith('94') ? { countryCode: 'LK' } : {}),
         auth: {
             creds: state.creds,
