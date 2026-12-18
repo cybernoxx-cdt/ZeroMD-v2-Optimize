@@ -8,6 +8,7 @@ import makeWASocket, {
     DisconnectReason,
     makeCacheableSignalKeyStore,
     Browsers,
+    Button,
 } from 'supunfernando-vip-baileys';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -24,7 +25,7 @@ import { downloadToFile } from './lib/download.js';
 import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
 import { validateMediaFile } from './security.js';
 import { getLatestCallMedia, getCallMediaPlaylist } from './lib/media-store.js';
-import { sendMenuMedia } from './lib/menu-media.js';
+import { sendMenuMedia, getMenuImage } from './lib/menu-media.js';
 import { sendConnectNotice, scheduleConnectRetry, isConnectNoticeSent, markConnectNoticeSent } from './lib/connect-notice.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
@@ -1548,47 +1549,34 @@ async function executeCommand(sock, m) {
             // quick replies on ONE Button message, no native list/menu.
             // EVERYTHING in one message (his instruction, 2026-12-15): the
             // card text lives in the Button body — no separate card message.
-            // The classic list is kept only as the fallback if the button
-            // send throws (the buttons render in the self-chat; the list
-            // also renders there, so either way he can tap a mode).
-            const cardBody = `📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
+            //
+            // MODE BUTTONS FIX (2026-12-18): the old picker used
+            // `.setTitle()` with NO image, and the buttons never rendered.
+            // A header title with no media attachment
+            // (hasMediaAttachment: false) is not a shape WhatsApp renders
+            // — the proven shapes (menu card, connect notice) both carry
+            // an image and NO title. So this picker now matches them:
+            // image + body (title line inside the body) + footer +
+            // quick replies, no setTitle. The fallback is a plain text
+            // card (no single_select list — nativeFlow lists drop
+            // silently in the self-chat, so a list fallback is useless).
+            const cardBody = `✨ *Zero MD — Mode Config*\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
             try {
-                // Button is imported statically from
-                // supunfernando-vip-baileys (top of file); `.addReply()`
-                // is the reply-button builder.
+                const modeImage = await getMenuImage();
                 const modeButtons = new Button(sock)
-                    .setTitle('✨ Zero MD — Mode Config')
                     .setBody(cardBody)
                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
+                    .setImage(modeImage)
                     .addReply('🌍 Public', `${prefix}mode both`)
                     .addReply('🔒 Private', `${prefix}mode self`)
                     .addReply('👥 Groups Only', `${prefix}mode group`)
                     .addReply('📥 Inbox Only', `${prefix}mode inbox`);
                 await sendButton(modeButtons, jid, m);
+                console.log('[MODE] Mode picker buttons sent');
             } catch (e) {
-                console.log('[MODE] Buttons failed, falling back to card + list:', e.message);
-                const card = `✨ *Zero MD — Mode Config*\n\n${cardBody}\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
+                console.log('[MODE] Buttons failed, falling back to text card:', e.message);
+                const card = `${cardBody}\n\n▫️ \`${prefix}mode both\` — Public\n▫️ \`${prefix}mode self\` — Private\n▫️ \`${prefix}mode group\` — Groups Only\n▫️ \`${prefix}mode inbox\` — Inbox Only\n\n▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱`;
                 try { await sendReply(sock, jid, { text: card }, m); } catch {}
-                try {
-                    // The library has no conversion branch for the old
-                    // friendly list shape ({text, title, footer,
-                    // buttonText, sections}), so the fallback list is a
-                    // Button with a native single_select instead —
-                    // still tappable.
-                    const modeList = new Button(sock)
-                        .setTitle('✨ Zero MD — Mode Config')
-                        .setBody('👇 Choose a mode from the list below.')
-                        .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                        .addSelection('📋 Select a mode');
-                    modeList.makeSection('MODES');
-                    modeList.makeRow('', '🌍 Public Mode', 'Everyone, everywhere', `${prefix}mode both`);
-                    modeList.makeRow('', '🔒 Private Mode', 'Owner only', `${prefix}mode self`);
-                    modeList.makeRow('', '👥 Groups Only', 'Groups only', `${prefix}mode group`);
-                    modeList.makeRow('', '📥 Inbox Only', 'Inbox only', `${prefix}mode inbox`);
-                    await sendButton(modeList, jid, m);
-                } catch (e2) {
-                    console.log('[MODE] List fallback failed, card already sent:', e2.message);
-                }
             }
             return;
         }
@@ -1849,8 +1837,14 @@ async function start() {
         reconnectInitialDelayMs: 1000,
         reconnectMaxDelayMs: 30000,
         maxReconnectAttempts: Infinity,
-        statusAutoSeen: true,
-        statusAutoReact: '❤️',
+        // Status auto seen/react are NOT done by the library here — the
+        // library captures these options once at socket creation and they
+        // cannot be toggled at runtime (Socket/index.js ~192-213). The
+        // bot's own hook (plugins/status.js, registerStatusAutoHook) owns
+        // auto-seen/react now, so `.sautoseen` / `.sautoreact` are real
+        // toggles. Leave these OFF or every status is seen/reacted twice.
+        statusAutoSeen: false,
+        statusAutoReact: false,
         viewOnceCache: true,
         // Browser identity — EXPLICIT Android tuple, NOT the library's
         // autoAndroidIdentity resolver. The resolver's androidPhone
@@ -2100,6 +2094,21 @@ async function start() {
                 }
             } catch (e) {
                 console.log('AntiVV hook failed:', e?.message || e);
+            }
+            // Status auto seen/react (plugins/status.js): the bot's own
+            // hook owns these (`.sautoseen` / `.sautoreact`), because the
+            // library's socket options are captured once at socket creation
+            // and cannot be toggled. Defaults match the old socket options:
+            // seen ON, react ON with ❤️. Registered on every connect so it
+            // survives reconnects. The library options above stay OFF so
+            // statuses are not seen/reacted twice.
+            try {
+                const stMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'status.js')).href);
+                if (typeof stMod.registerStatusAutoHook === 'function') {
+                    stMod.registerStatusAutoHook(sock);
+                }
+            } catch (e) {
+                console.log('Status auto hook failed:', e?.message || e);
             }
             await saveSession();
             // Send the connection card to this connected WhatsApp account's own inbox.

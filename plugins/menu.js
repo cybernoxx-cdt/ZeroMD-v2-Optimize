@@ -23,7 +23,7 @@ function storeMenuRecord(jid, keys) {
   lastMenuByChat.set(jid, { keys, sentAt: now });
 }
 
-const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'tools', 'adult18'];
+const ORDER = ['call', 'ai', 'download', 'fun', 'general', 'group', 'media', 'owner', 'search', 'status', 'tools', 'adult18'];
 const LABELS = {
   call: '📞 Call Control',
   ai: '🤖 AI & Chat',
@@ -34,6 +34,7 @@ const LABELS = {
   media: '🎧 Media & Audio',
   owner: '👑 Owner Controls',
   search: '🔎 Search',
+  status: '📢 Status',
   tools: '🛠️ Tools',
   'adult18': '🔞 ADULT 18+'
 };
