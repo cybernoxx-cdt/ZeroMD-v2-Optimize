@@ -28,7 +28,7 @@ import { sendMenuMedia } from './lib/menu-media.js';
 import { sendConnectNotice, scheduleConnectRetry, isConnectNoticeSent, markConnectNoticeSent } from './lib/connect-notice.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
-import { createVoipAdapter } from './lib/kurosaki-voip.js';
+import { createVoipAdapter } from './lib/supun-voip.js';
 import { createCallScreener } from './lib/call-screener.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
@@ -447,7 +447,7 @@ function watchCall(call, label) {
 
 // The library's VoIP Call has no native numeric state — the adapter
 // fakes one (2 ringing / 5 connecting / 6 connected / 0 ended; see
-// lib/kurosaki-voip.js). States 4 (AcceptSent) / 5 (AcceptReceived) never
+// lib/supun-voip.js). States 4 (AcceptSent) / 5 (AcceptReceived) never
 // occur as such — the adapter maps Connecting to 5, so the
 // "answered" branch below still fires; the 'connected' event covers it.
 function watchCallState(call, onState) {
@@ -569,7 +569,7 @@ async function armAutoHangup(call, file, label, startNow = false, totalDurationM
     }
 }
 // Incoming-call playback is handled by the VoIP adapter
-// (lib/kurosaki-voip.js: playIncoming → AudioPlayer/VideoPlayer).
+// (lib/supun-voip.js: playIncoming → AudioPlayer/VideoPlayer).
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -724,7 +724,7 @@ function markCallEnded(callId, reason = '') {
 
 // Answer incoming one-to-one calls and play the configured/.tourl media
 // through the VoIP adapter (acceptIncoming returns a PendingCall shim;
-// playIncoming swaps real media in — see lib/kurosaki-voip.js).
+// playIncoming swaps real media in — see lib/supun-voip.js).
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
     const from = callInfo.from || callInfo.chatId;
@@ -837,7 +837,7 @@ async function setupVoip(sock) {
     // supunfernando-vip-baileys has a built-in VoIP engine (sock.voip —
     // VoipClient / WaVoipCoordinator, no @roamhq/wrtc relay, no tcToken,
     // no native module beyond node-datachannel). The adapter
-    // (lib/kurosaki-voip.js) owns that engine; index.js only drives it
+    // (lib/supun-voip.js) owns that engine; index.js only drives it
     // through the adapter's onIncoming/acceptIncoming API.
     // ffmpeg/ffprobe only (already on PATH via start()).
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
@@ -909,7 +909,7 @@ async function setupVoip(sock) {
     // answering from both would double-handle (and the second accept
     // would fail: the offer stops ringing once the first accept
     // starts). The adapter's acceptIncoming() answers via its
-    // ringing-offer registry (see lib/kurosaki-voip.js).
+    // ringing-offer registry (see lib/supun-voip.js).
     voip.onIncoming(async (incoming) => {
         try {
             const callId = incoming?.callId ?? incoming?.id;
@@ -1063,7 +1063,7 @@ async function dialPrepared(kind, number, prepared, sock = null) {
 
 // supunfernando-vip-baileys TRUE group call (.gcall plugin): one shared
 // call — every group member rings into it and members hear each other
-// (see lib/kurosaki-voip.js). If the server rejects the group offer with
+// (see lib/supun-voip.js). If the server rejects the group offer with
 // 427, the manager falls back to a call link (linkFallback: true). Same
 // conversion / limits as one-to-one manual calls.
 async function dialGroup(groupJid, url) {
