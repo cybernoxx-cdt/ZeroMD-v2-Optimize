@@ -136,6 +136,7 @@ function setOffline(sid, val) { global._alwaysOfflineMap[sid] = val; }
 // redundant. Debounce per chat: at most once per 5 s per remoteJid.
 // The on-connect and on-toggle asserts are untouched (they are the
 // ones that actually correct the leak).
+const _hookedConns = new WeakSet();
 const _lastPresenceAt = new Map();
 const PRESENCE_DEBOUNCE_MS = 5000;
 

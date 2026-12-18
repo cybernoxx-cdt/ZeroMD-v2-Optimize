@@ -178,7 +178,7 @@ const pickReaction = (pool) => {
 const reactionPoolFor = (plugin) => plugin?.reactEmojis || null;
 async function sendEmojiReaction(sock, jid, key, pool) {
     try {
-        await sock.sendMessage(jid, { react: { text: pickReaction(pool), key } });
+        await sock.sendMessage(jid, { react: { text: pickReaction(pool), key } }, {});
     } catch {}
 }
 
@@ -1834,6 +1834,16 @@ async function start() {
         // turn it off, but the message cache / antidelete relies on
         // seeing the bot's own sent messages.
         performanceMode: 'ultra-low-latency',
+        // BUGFIX (circuitBreaker): the Supun library wraps the socket
+        // with baileys-antiban by default, and that wrapper's sendMessage
+        // reads `options.circuitBreaker` WITHOUT defaulting `options` —
+        // so any sendMessage call without a 3rd argument throws
+        // "Cannot read properties of undefined (reading 'circuitBreaker')".
+        // That broke every unquoted send (ping, voice notes, text
+        // replies) once reply.js started sending unquoted for fromMe
+        // messages. The antiban wrapper is optional; v1 never had it.
+        // Disable it — the bot has its own dispatch/rate handling.
+        antiban: false,
         emitOwnEvents: true,
         autoReconnect: true,
         reconnectInitialDelayMs: 1000,
