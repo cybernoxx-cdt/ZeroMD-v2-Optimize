@@ -1347,6 +1347,10 @@ function cacheMessage(m) {
 const getCachedMessage = (id) => (id ? MSG_CACHE.get(id) || null : null);
 
 async function executeCommand(sock, m) {
+    // Receipt stamp for .ping / .c-ping: the single-send Pong measures
+    // receipt → reply dispatch (the part code controls). Stamped here,
+    // before any mode/owner/LID work, so the number is honest.
+    const receivedAt = Date.now();
     const body = extractCommandText(m.message);
     const trimmed = String(body || '').trim();
     const jid = m.key.remoteJid;
@@ -1636,6 +1640,7 @@ async function executeCommand(sock, m) {
     if (plugin) {
         const ctx = {
             sock, m, jid, config, prefix, isOwner, getCachedMessage, getCachedStatus,
+            receivedAt,
             args: rawArgs,
             command: name,
             text: rawArgs.join(' '),
@@ -1670,15 +1675,11 @@ async function executeCommand(sock, m) {
     }
 
     if (isPing) {
-        const t = Date.now();
-        const sent = await sendReply(sock, jid, { text: '🏓 Pinging...' }, m);
-        const ms = Date.now() - t;
+        // SINGLE SEND (same fix as plugins/ping.js): the old Pinging... +
+        // edit was two round-trips. One Pong, measured receipt → dispatch.
+        const ms = Date.now() - receivedAt;
         const result = `🏓 *Pong!*\n⚡ Speed: *${ms} ms*\n\n${texts.footer}`;
-        try {
-            await sock.sendMessage(jid, { text: result, edit: sent.key });
-        } catch {
-            await sock.sendMessage(jid, { text: result });
-        }
+        await sendReply(sock, jid, { text: result }, m);
     }
 }
 
@@ -1798,9 +1799,28 @@ async function start() {
     };
 
     const generation = ++socketGeneration;
+    // SPEED (Finding 5): the library caches a recipient's device list
+    // for only 5 min by default, so the first send after each expiry
+    // pays a USync IQ round-trip (~100-300 ms) behind a mutex. Device
+    // lists rarely change and a stale entry is corrected by the retry
+    // path, so keep them 30 min instead. Interface matches what
+    // messages-send.js uses (mget/mset preferred, get/set fallback).
+    const userDevicesCacheStore = new Map();
+    const USER_DEVICES_TTL_MS = 30 * 60 * 1000;
+    const userDevicesCache = {
+        get: (key) => {
+            const entry = userDevicesCacheStore.get(key);
+            if (!entry || Date.now() - entry.at > USER_DEVICES_TTL_MS) { userDevicesCacheStore.delete(key); return undefined; }
+            return entry.value;
+        },
+        set: (key, value) => { userDevicesCacheStore.set(key, { value, at: Date.now() }); },
+        mget: (keys) => (Array.isArray(keys) ? keys : [keys]).map(key => userDevicesCache.get(key)),
+        mset: (entries) => { for (const entry of entries || []) userDevicesCache.set(entry.key, entry.value); },
+    };
     const sock = makeWASocket({
         logger,
         mediaCache,
+        userDevicesCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
         // SPEED (ultra-low-latency): the library's preset disables the
         // background work that queues sends behind it — full history
@@ -2059,8 +2079,10 @@ async function start() {
                 console.log('Always-offline hook failed:', e?.message || e);
             }
             // AntiVV (plugins/antivv.js): register the automatic view-once
-            // capture hook on every connect so it survives reconnects. The
-            // hook is a no-op while AntiVV is OFF (default).
+            // capture hook on every connect so it survives reconnects.
+            // AntiVV is ON by default (no stored setting = enabled); the
+            // hook itself checks the stored setting and stays quiet when
+            // the owner ran `.antivv off`.
             try {
                 const vvMod = await import(pathToFileURL(path.join(PLUGINS_DIR, 'antivv.js')).href);
                 if (typeof vvMod.registerAntiVVHook === 'function') {
