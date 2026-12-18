@@ -46,11 +46,19 @@
 //    recipient JID list IS the audience. options.additionalAttributes
 //    flow through sendMessage into relayMessage and are spread into
 //    the stanza attrs — postStatus uses this to set
-//    addressing_mode: 'lid' (2026-12-18 server-400 fix: on
-//    LID-migrated accounts a LID sender identity + PN participants
+//    addressing_mode (2026-12-18 server-400 fix, then server-479 fix:
+//    on LID-migrated accounts a LID sender identity + PN participants
 //    with no addressing_mode is rejected with ack 400 — Kurosaki
 //    commit 384ddc2; the library sets addressing_mode only for
-//    groups, never for status).
+//    groups, never for status. But 'lid' declared on a PN-ONLY audience
+//    is rejected with ack 479: with LID addressing declared, PN
+//    participants do not resolve, the fan-out collapses to self-only.
+//    Rule: mode must match the audience — 'lid' when the audience has
+//    a LID JID, 'pn' when it is PN-only, none on a non-LID account.
+//    The owner's LID is resolved via signalRepository.lidMapping
+//    .getLIDForPN (cache -> keys store -> live USync) and added to the
+//    audience alongside the owner PN, restoring the shape of the old
+//    working upstatus: LID-preferred audience + owner PN.
 //  - Text-status font / background / text colour are SEND OPTIONS
 //    (lib/Utils/messages.js ~1640: options.font /
 //    options.backgroundColor / options.textColor), passed as the 3rd
@@ -264,6 +272,18 @@ export function resolveOwnerNumber(config) {
     const digits = String(fromOwners || config?.number || '94707085822').replace(/[^0-9]/g, '');
     return digits || '94707085822';
 }
+// Addressing rule for the status stanza (server 400 + 479, 2026-12-18):
+// the declared addressing_mode must match the audience's identity type.
+//   LID-migrated account + audience has a LID JID -> 'lid' (the 400 fix)
+//   LID-migrated account + PN-only audience        -> 'pn' ('lid' with
+//        zero LID participants is the 479: the fan-out collapses)
+//   non-LID account                                -> null (no attr)
+// Exported for the status-category test.
+export function resolveStatusAddressingMode(meLid, viewers) {
+    if (!meLid) return null;
+    const hasLid = (viewers || []).some(v => typeof v === 'string' && (v.endsWith('@lid') || v.endsWith('@hosted.lid')));
+    return hasLid ? 'lid' : 'pn';
+}
 export function resolveStatusJidList(sock, ownerPn) {
     const sources = [sock.contacts, sock.store?.contacts].filter(Boolean);
     const entries = [];
@@ -384,25 +404,50 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     if (deviceCount === 0) {
         throw new Error('No devices found for your contacts (USync returned none). WhatsApp would reject the status (479). Let contacts finish syncing, then retry.');
     }
-    // ADDRESSING FIX (2026-12-18, server ack 400): on LID-migrated
-    // accounts the server rejects a status stanza whose sender identity
-    // is LID but which carries PN participants and no addressing_mode
-    // (proven in the Kurosaki era, commit 384ddc2 — the hand-rolled
-    // relayMessage passed additionalAttributes: { addressing_mode: 'lid' }).
-    // The Supun library sets addressing_mode only for GROUPS, never for
-    // status, so it must be passed explicitly: sendStatus spreads options
-    // into sendMessage, which passes options.additionalAttributes to
-    // relayMessage, which spreads them into the stanza attrs. The old
-    // Supun upstatus worked without it only because its audience was
-    // synced contacts (LID JIDs); the owner-PN-only fallback audience
-    // exposed the missing attribute. Only set it when the account is
-    // actually LID-migrated (meLid exists).
+    // 479 FIX (2026-12-18): the 400 fix set addressing_mode 'lid' on a
+    // PN-only audience, and the server then 479s — with LID addressing
+    // declared, PN participants do not resolve, the fan-out collapses
+    // to self-only, and the server rejects the stanza (the exact
+    // condition the old upstatus USync comment warned about). The old
+    // working upstatus had LID JIDs in the audience (synced contacts,
+    // LID-preferred) + owner PN. So: resolve the owner's LID and put
+    // it in the audience alongside the owner PN. The USync pre-flight
+    // above already seeded the LID mapping store (getUSyncDevices
+    // stores LID<->PN mappings for every queried user), so
+    // getLIDForPN usually hits the store; on a miss it does a live
+    // USync lookup itself. If it cannot be resolved, the audience
+    // stays PN-only and the addressing rule below falls back to 'pn'.
+    const ownerPnJid = resolveOwnerNumber(config) + '@s.whatsapp.net';
+    let ownerLid = null;
+    try {
+        const rawLid = await sock.signalRepository?.lidMapping?.getLIDForPN?.(ownerPnJid);
+        if (typeof rawLid === 'string' && rawLid.trim()) {
+            ownerLid = rawLid.trim().replace(/:[0-9]+(?=@)/, '');
+        }
+    } catch (e) {
+        console.log('[STATUS] Owner LID lookup failed (PN-only audience, mode pn):', e?.message || e);
+    }
+    if (ownerLid && !viewers.includes(ownerLid)) {
+        viewers = [ownerLid, ...viewers];
+    }
+    // ADDRESSING RULE (400 + 479): the declared mode must match the
+    // audience's identity type — 'lid' when the audience has a LID
+    // JID (the 400 fix), 'pn' when it is PN-only on a LID-migrated
+    // account ('lid' with zero LID participants is the 479), no
+    // addressing_mode at all on a non-LID account (unchanged).
     const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid;
+    const addressingMode = resolveStatusAddressingMode(meLid, viewers);
     const payloadType = payload?.image ? 'image' : payload?.video ? 'video' : payload?.audio ? 'audio' : 'text';
-    const sendOptions = meLid
-        ? { ...options, additionalAttributes: { ...(options.additionalAttributes || {}), addressing_mode: 'lid' } }
+    const sendOptions = addressingMode
+        ? { ...options, additionalAttributes: { ...(options.additionalAttributes || {}), addressing_mode: addressingMode } }
         : options;
-    console.log('[STATUS] Posting ' + payloadType + ' status to ' + viewers.length + ' viewer(s): ' + viewers.join(', ') + ' | addressing_mode: ' + (meLid ? 'lid' : 'none') + ' | options: ' + Object.keys(sendOptions).join(','));
+    console.log('[STATUS] Posting ' + payloadType + ' status to ' + viewers.length + ' viewer(s): ' + viewers.join(', ')
+        + ' | LID viewers: ' + viewers.filter(v => typeof v === 'string' && (v.endsWith('@lid') || v.endsWith('@hosted.lid'))).length
+        + ' | ownerLID: ' + (ownerLid || 'unresolved')
+        + ' | USync devices: ' + deviceCount
+        + ' | addressing_mode: ' + (addressingMode || 'none')
+        + ' (' + (!meLid ? 'non-LID account' : addressingMode === 'lid' ? 'LID audience' : 'PN-only audience on LID account') + ')'
+        + ' | options: ' + Object.keys(sendOptions).join(','));
     const ackWaiter = createAckWaiter(sock);
     let sent;
     try {
@@ -417,8 +462,8 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     }
     const ack = await ackWaiter.wait(sent.key.id, 15000);
     if (!ack.ok) {
-        if (String(ack.error) === '400') {
-            console.log('[STATUS] Server rejected the status (400). Audience: ' + viewers.join(', ') + ' | payload: ' + payloadType + ' | options: ' + JSON.stringify(sendOptions) + ' | meLid: ' + (meLid || 'none'));
+        if (String(ack.error) === '400' || String(ack.error) === '479') {
+            console.log('[STATUS] Server rejected the status (' + ack.error + '). Audience: ' + viewers.join(', ') + ' | payload: ' + payloadType + ' | options: ' + JSON.stringify(sendOptions) + ' | meLid: ' + (meLid || 'none') + ' | ownerLid: ' + (ownerLid || 'unresolved') + ' | USync devices: ' + deviceCount);
         }
         if (ack.error === 'timeout') throw new Error('WhatsApp did not confirm the status (no server ack within 15s). Not uploaded.');
         if (ack.error === 'no-ack-channel') throw new Error('Could not verify the status upload (no ack channel). Not confirmed as uploaded.');
