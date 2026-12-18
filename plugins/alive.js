@@ -197,24 +197,20 @@ export default {
         }
 
         // Voice note is optional and must not gate the command — fire it
-        // in the background (Finding 3). URL-based so the library's
-        // mediaCache reuses it after the first upload (Finding 1); the
-        // cached Buffer is the fallback if the URL send fails.
+        // in the background (Finding 3). Uses the cached Buffer (already
+        // downloaded + converted once by warmupAssets), NOT the URL:
+        // the URL-based send depends on the file host being reachable
+        // from the runner at send time, and a slow/hung URL fetch
+        // silently eats the voice note (the fallback only fires on a
+        // throw, not a hang). The Buffer is already in memory, so the
+        // only cost is a small re-upload — reliability over the cache win.
         if (cachedVoice) {
             void sendReply(sock, jid, {
-                audio: { url: ALIVE_AUDIO_URL },
+                audio: cachedVoice,
                 mimetype: 'audio/ogg; codecs=opus',
                 ptt: true,
-            }, m).catch(async () => {
-                try {
-                    await sendReply(sock, jid, {
-                        audio: cachedVoice,
-                        mimetype: 'audio/ogg; codecs=opus',
-                        ptt: true,
-                    }, m);
-                } catch (error) {
-                    console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
-                }
+            }, m).catch(error => {
+                console.warn('[ALIVE AUDIO] Send failed:', error?.message || error);
             });
         }
     },
