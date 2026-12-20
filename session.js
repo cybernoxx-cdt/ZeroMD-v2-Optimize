@@ -8,7 +8,7 @@
 // it needs no migration. The Baileys auth-state call it feeds is
 // useMultiFileAuthState() in index.js (now @dnuzi/baileys), which reads
 // the same layout this file writes: creds.json plus
-// <type>-<id>.json key files (identical to the Supun layout — same
+// <type>-<id>.json key files (identical to the previous engine's layout — same
 // upstream Baileys creds shape, same BufferJSON encoding). Mega link,
 // Base64 and raw-JSON loading below is UNCHANGED; the live sessions'
 // lifeline is preserved exactly. (There is no `mongo&` branch here —
