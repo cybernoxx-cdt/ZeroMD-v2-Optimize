@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import config from './config.js';
 import { loadSession, sessionHash, validateSessionDir, encryptSessionData, decryptSessionData } from './session.js';
 import { unwrapMessage } from './lib/unwrap.js';
+import { extractCommandText } from './lib/extract-command.js';
 import { sendReply, sendButton } from './lib/reply.js';
 import { downloadToFile } from './lib/download.js';
 import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
@@ -1279,29 +1280,9 @@ async function loadPlugins() {
 // ================= COMMANDS =================
 // unwrapMessage lives in lib/unwrap.js (single shared copy, Q4).
 
-function extractCommandText(message) {
-    const current = unwrapMessage(message);
-    return current.conversation ||
-        current.extendedTextMessage?.text ||
-        current.imageMessage?.caption ||
-        current.videoMessage?.caption ||
-        current.documentMessage?.caption ||
-        current.buttonsResponseMessage?.selectedButtonId ||
-        current.templateButtonReplyMessage?.selectedId ||
-        current.listResponseMessage?.singleSelectReply?.selectedRowId ||
-        (() => {
-            const native = current.interactiveResponseMessage?.nativeFlowResponseMessage;
-            const raw = native?.paramsJson;
-            if (!raw) return native?.selectedRowId || native?.selectedId || native?.id || '';
-            try {
-                const parsed = JSON.parse(raw);
-                return parsed.id || parsed.selectedId || parsed.row_id || parsed.rowId ||
-                    parsed.selected_row_id || parsed.selectedRowId || parsed.button_id ||
-                    parsed.buttonId || parsed.selection_id || parsed.selectionId || '';
-            } catch { return ''; }
-        })() ||
-        '';
-}
+// extractCommandText lives in lib/extract-command.js (moved there in
+// batch 9 so the tap-replay test imports the real function). It is
+// imported at the top of this file.
 
 const LID_PN_CACHE = new Map(); // lid -> { num, at } (1h per-entry TTL, 5000 cap)
 function senderNumbers(m) {
@@ -1513,9 +1494,29 @@ async function executeCommand(sock, m) {
         return;
     }
 
+    // TAP-DROPPED (batch 9): a tap/pick that no handler claims is a
+    // defect, not silence — log the tap kind, what it extracted and the
+    // raw paramsJson so a dead button is visible in the run log instead
+    // of looking like the user never tapped. Plain-text chatter stays
+    // unlogged; only interactive responses are logged here.
+    const knownCommand = plugin || isCall || isMenu || isPing || isVcall || isAcall || isCallMute || isCallSilence || isCallReact || isCallVideo || isSelf || isPublic || isMode;
+    if (!knownCommand) {
+        const _c = unwrapMessage(m.message);
+        const _kind = _c.buttonsResponseMessage ? 'buttons'
+            : _c.templateButtonReplyMessage ? 'template'
+            : _c.listResponseMessage ? 'list'
+            : _c.interactiveResponseMessage ? 'native_flow' : '';
+        if (_kind) {
+            const _raw = (() => {
+                try { return String(_c.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson || '').slice(0, 200); } catch { return ''; }
+            })();
+            console.log(`[TAP-DROPPED] kind=${_kind} extracted=${JSON.stringify(trimmed)} raw=${_raw}`);
+        }
+    }
+
     // Ignore unknown prefixed text silently. Only registered commands are executable.
     // This prevents random dot-prefixed messages from triggering misleading replies.
-    if (!plugin && !isCall && !isMenu && !isPing && !isVcall && !isAcall && !isCallMute && !isCallSilence && !isCallReact && !isCallVideo && !isSelf && !isPublic && !isMode) {
+    if (!knownCommand) {
         return;
     }
 
