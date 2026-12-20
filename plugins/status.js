@@ -28,74 +28,94 @@
 // success (2026-12-17: ack OK, no status anywhere), so a post that
 // never echoes back is reported as FAILED, never as uploaded.
 //
-// WIRING NOTE (index.js, parent's job): the library's socket options
-// statusAutoSeen / statusAutoReact are captured once at socket creation
-// and CANNOT be toggled at runtime, so the bot implements auto
-// seen/react itself: index.js must call registerStatusAutoHook(sock)
-// once per socket (next to the AntiVV hook) AND set the library's
-// statusAutoSeen / statusAutoReact socket options to FALSE, or every
-// status gets seen/reacted twice (once by the library, once by this
-// hook). Defaults here match the old socket defaults: seen ON,
+// WIRING NOTE (index.js, parent's job): the library's socket option
+// autoStatus is captured once at socket creation and CANNOT be toggled
+// at runtime, so the bot implements auto seen/react itself: index.js
+// must call registerStatusAutoHook(sock) once per socket (next to the
+// AntiVV hook) AND leave the library's autoStatus socket option FALSE,
+// or every status gets seen/reacted twice (once by the library, once
+// by this hook). Defaults here match the old socket defaults: seen ON,
 // react ON with ❤️.
 //
-// Library facts verified against installed supunfernando-vip-baileys
-// 0.0.9 source (README over-claims — see the notes inline):
-//  - sock.sendStatus(content, recipientJids, options) is real
-//    (lib/Socket/messages-send.js ~2217). options.audience ===
-//    'close_friends' adds statusAudienceMetadata; otherwise the
-//    recipient JID list IS the audience. options.additionalAttributes
-//    flow through sendMessage into relayMessage and are spread into
-//    the stanza attrs — postStatus uses this to set
-//    addressing_mode (2026-12-18 server-400 fix, then server-479 fix:
-//    on LID-migrated accounts a LID sender identity + PN participants
-//    with no addressing_mode is rejected with ack 400 — Kurosaki
-//    commit 384ddc2; the library sets addressing_mode only for
-//    groups, never for status. But 'lid' declared on a PN-ONLY audience
-//    is rejected with ack 479: with LID addressing declared, PN
-//    participants do not resolve, the fan-out collapses to self-only.
-//    Rule: mode must match the audience — 'lid' when the audience has
-//    a LID JID, 'pn' when it is PN-only, none on a non-LID account.
-//    The owner's LID is resolved via signalRepository.lidMapping
-//    .getLIDForPN (cache -> keys store -> live USync) and added to the
-//    audience alongside the owner PN, restoring the shape of the old
-//    working upstatus: LID-preferred audience + owner PN.
-//  - Text-status font / background / text colour are SEND OPTIONS
-//    (lib/Utils/messages.js ~1640: options.font /
-//    options.backgroundColor / options.textColor), passed as the 3rd
-//    sendStatus argument — NOT content fields.
-//  - sock.sendStatusMention does NOT exist in shipped 0.0.9. A status
+// Library facts verified against installed @dnuzi/baileys 0.2.3 source:
+//  - sock.sendStatus(content, { statusJidList, ...options }) is real
+//    (socket-builder.js ~127; also re-attached by foundation/ai-rich.js).
+//    The previous engine's 3-arg form sendStatus(content, recipientJids, options)
+//    does NOT exist — the audience goes in options.statusJidList.
+//    options.font / options.backgroundColor flow into generateWAMessage
+//    (utils/message-compose.js ~1075-1076); options.textColor is NOT
+//    read anywhere — --color is parsed but silently ignored by Dnuz.
+//    options.additionalAttributes flow through sendMessage into
+//    relayMessage and are spread into the stanza attrs — postStatus
+//    uses this to set addressing_mode (2026-12-18 server-400 fix, then
+//    server-479 fix: on LID-migrated accounts a LID sender identity +
+//    PN participants with no addressing_mode is rejected with ack 400.
+//    But 'lid' declared on a PN-ONLY audience is rejected with ack 479:
+//    with LID addressing declared, PN participants do not resolve, the
+//    fan-out collapses to self-only. Rule: mode must match the audience
+//    — 'lid' when the audience has a LID JID, 'pn' when it is PN-only,
+//    none on a non-LID account). The owner's LID is resolved via
+//    signalRepository.lidMapping.getLIDForPN (cache -> keys store ->
+//    live USync) and added to the audience alongside the owner PN,
+//    restoring the shape of the old working upstatus: LID-preferred
+//    audience + owner PN.
+//  - Text-status font values are the WAProto ExtendedTextMessage
+//    FontType enum (SYSTEM 0, SYSTEM_TEXT 1, FB_SCRIPT 2, SYSTEM_BOLD 6,
+//    MORNINGBREEZE_REGULAR 7, CALISTOGA_REGULAR 8, EXO2_EXTRABOLD 9,
+//    COURIERPRIME_BOLD 10) — Dnuz exports no StatusFont, so the map
+//    below is defined locally from those verified numbers.
+//  - sock.sendStatusMention does NOT exist in Dnuz either. A status
 //    mention is a normal status whose content carries
-//    contextInfo.mentionedJid (merged into the message by
-//    lib/Utils/messages.js ~2630).
-//  - statusStickers ride ONLY on image/video content
-//    (lib/Utils/messages.js ~201 throws otherwise). Builders:
-//    locationSticker({latitude, longitude, name}),
-//    channelSticker({jid /* @newsletter */, name}),
-//    linkSticker({url, title}), musicSticker({songId, title, author})
-//    — musicSticker REQUIRES a songId or mediaId (a bare title is NOT
-//    enough); .ssticker music takes the title as a best-effort songId
-//    and says so in its usage.
-//  - sock.sendGroupStatus(jid, content) is sendMessage with
-//    groupStatus: true (messages-send.js ~2302).
-//  - sock.readStatus([keys]) / sock.reactToStatus(key, emoji) exist
-//    (messages-send.js ~313/319) and take a status@broadcast key.
-//  - Channel: sock.sendNewsletterStatus(jid, content, options),
-//    sock.sendNewsletterStatusReaction(jid, serverId, emoji),
-//    sock.getNewsletterStatuses(jid, {count}) — all real
-//    (lib/Socket/index.js ~137-143).
+//    contextInfo.mentionedJid (same as the previous engine).
+//  - Status STICKERS are NOT supported by Dnuz: no statusStickers
+//    content handling exists in message-compose.js, and the
+//    locationSticker / linkSticker / channelSticker / musicSticker
+//    builders do not exist. .ssticker therefore replies that stickers
+//    are unavailable instead of sending a sticker-less status.
+//  - Close-friends audience: Dnuz has no options.audience — it is a
+//    CONTENT key `statusAudience` ('Close friends' by default), carried
+//    into contextInfo.statusAudienceMetadata by
+//    prepareModernMessageContent (utils/modern-messages.js).
+//  - sock.sendGroupStatus(jid, content) does NOT exist. Dnuz has
+//    sock.sendGroupStatusMessage(jid, content, opts), which returns the
+//    relayMessage message-ID STRING (not a message object) — the ack
+//    waiter takes that string directly.
+//  - sock.readStatus([keys]) exists; sock.reactToStatus does NOT —
+//    Dnuz names it sock.reactStatus (alias sock.statusReact).
+//  - sock.ws DOES exist (socket-core returns it) and emits
+//    'CB:ack,class:message' for every ack — the ack waiter listens on
+//    it (plus a messages.update ERROR second path, since the library's
+//    handleBadAck also emits one for a bad ack). The 400/479 detection
+//    is preserved.
+//  - Channel: sock.newsletterSendStatus(jid, content, options) (returns
+//    the full generated message), sock.newsletterReactStatus(jid,
+//    serverId, emoji), sock.newsletterFetchStatus(jid, { count }) —
+//    the last returns a RAW IQ binary node, parsed defensively below.
+//    The previous engine's names sendNewsletterStatus /
+//    sendNewsletterStatusReaction / getNewsletterStatuses do NOT exist.
 import mongoose from 'mongoose';
 import {
     Button,
-    StatusFont,
-    StatusLinkType,
-    channelSticker,
     downloadContentFromMessage,
-    linkSticker,
-    locationSticker,
-    musicSticker,
-} from 'supunfernando-vip-baileys';
+    getBinaryNodeChild,
+    getBinaryNodeChildren,
+} from '@dnuzi/baileys';
 import { getMenuImage } from '../lib/menu-media.js';
 import { sendButton } from '../lib/reply.js';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
+
+// Dnuz exports no StatusFont — local map from the WAProto
+// ExtendedTextMessage.FontType enum (verified in WAProto/index.js).
+const StatusFont = {
+    SYSTEM: 0,
+    SYSTEM_TEXT: 1,
+    FB_SCRIPT: 2,
+    SYSTEM_BOLD: 6,
+    MORNINGBREEZE_REGULAR: 7,
+    CALISTOGA_REGULAR: 8,
+    EXO2_EXTRABOLD: 9,
+    COURIERPRIME_BOLD: 10,
+};
 
 const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 const FOOTER = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
@@ -189,6 +209,14 @@ export async function waitForStatusEcho(getCachedStatus, messageId, timeoutMs = 
     return false;
 }
 function createAckWaiter(sock) {
+    // Dnuz ack model (verified): sock.ws EXISTS (socket-core returns
+    // it) and emits 'CB:ack,class:message' for EVERY ack — the library's
+    // own messages-recv.js registers the same event and its handleBadAck
+    // only ACTS on error acks, but the event itself fires for clean acks
+    // too, so this listener sees both. A messages.update ERROR listener
+    // is kept as a second path: handleBadAck also emits one for a bad
+    // ack (status ERROR, messageStubParameters[0] = the code, e.g.
+    // 400/479). Either path delivers; the first one wins.
     const pending = new Map();
     let waiter = null;
     let closed = false;
@@ -230,13 +258,7 @@ function createAckWaiter(sock) {
             }
         }
     };
-    if (!sock?.ws?.on) {
-        return {
-            wait: async () => ({ ok: false, error: 'no-ack-channel' }),
-            cancel: () => {},
-        };
-    }
-    sock.ws.on('CB:ack,class:message', onAck);
+    sock.ws?.on?.('CB:ack,class:message', onAck);
     sock.ev?.on?.('messages.update', onUpdate);
     return {
         wait: (messageId, timeoutMs = 15000) => {
@@ -438,9 +460,17 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     const meLid = sock.user?.lid || sock.authState?.creds?.me?.lid;
     const addressingMode = resolveStatusAddressingMode(meLid, viewers);
     const payloadType = payload?.image ? 'image' : payload?.video ? 'video' : payload?.audio ? 'audio' : 'text';
+    // Close-friends audience is a CONTENT key on Dnuz, not an option:
+    // translate the previous-engine-style options.audience into
+    // payload.statusAudience ('Close friends'), carried into
+    // contextInfo.statusAudienceMetadata by the library.
+    if (options?.audience === 'close_friends' && !payload?.statusAudience) {
+        payload = { ...payload, statusAudience: 'Close friends' };
+    }
+    const { audience: _droppedAudience, ...statusOptions } = options || {};
     const sendOptions = addressingMode
-        ? { ...options, additionalAttributes: { ...(options.additionalAttributes || {}), addressing_mode: addressingMode } }
-        : options;
+        ? { ...statusOptions, additionalAttributes: { ...(statusOptions.additionalAttributes || {}), addressing_mode: addressingMode } }
+        : statusOptions;
     console.log('[STATUS] Posting ' + payloadType + ' status to ' + viewers.length + ' viewer(s): ' + viewers.join(', ')
         + ' | LID viewers: ' + viewers.filter(v => typeof v === 'string' && (v.endsWith('@lid') || v.endsWith('@hosted.lid'))).length
         + ' | ownerLID: ' + (ownerLid || 'unresolved')
@@ -451,7 +481,12 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
     const ackWaiter = createAckWaiter(sock);
     let sent;
     try {
-        sent = await sock.sendStatus(payload, viewers, sendOptions);
+        // Dnuz sendStatus(content, { statusJidList, ...options }) — the
+        // Previous-engine 3-arg form (content, viewers, options) does not exist.
+        // font/backgroundColor/textColor ride in options (font + bg are
+        // honoured by Dnuz, textColor is ignored); addressing_mode rides
+        // in options.additionalAttributes.
+        sent = await sock.sendStatus(payload, { ...sendOptions, statusJidList: viewers });
     } catch (sendError) {
         ackWaiter.cancel();
         throw sendError;
@@ -466,7 +501,6 @@ async function postStatus(ctx, payload, options = {}, viewersOverride) {
             console.log('[STATUS] Server rejected the status (' + ack.error + '). Audience: ' + viewers.join(', ') + ' | payload: ' + payloadType + ' | options: ' + JSON.stringify(sendOptions) + ' | meLid: ' + (meLid || 'none') + ' | ownerLid: ' + (ownerLid || 'unresolved') + ' | USync devices: ' + deviceCount);
         }
         if (ack.error === 'timeout') throw new Error('WhatsApp did not confirm the status (no server ack within 15s). Not uploaded.');
-        if (ack.error === 'no-ack-channel') throw new Error('Could not verify the status upload (no ack channel). Not confirmed as uploaded.');
         throw new Error('WhatsApp rejected the status (server ack error ' + ack.error + '). Not uploaded.');
     }
     // A clean ack only proves the stanza reached the server — wait for
@@ -527,8 +561,13 @@ export function registerStatusAutoHook(sock) {
                     console.log('[STATUS] Auto-seen failed:', error?.message || error);
                 }
                 try {
-                    if (emoji && typeof sock.reactToStatus === 'function') {
-                        await sock.reactToStatus(msg.key, emoji);
+                    // Dnuz names it reactStatus (alias statusReact) —
+                    // there is no sock.reactToStatus.
+                    const reactFn = typeof sock.reactStatus === 'function'
+                        ? sock.reactStatus.bind(sock)
+                        : (typeof sock.statusReact === 'function' ? sock.statusReact.bind(sock) : null);
+                    if (emoji && reactFn) {
+                        await reactFn(msg.key, emoji);
                     }
                 } catch (error) {
                     console.log('[STATUS] Auto-react failed:', error?.message || error);
@@ -593,11 +632,12 @@ async function sendStatusMenu(ctx, which) {
     }
     try {
         const image = await getMenuImage();
+        const headerImage = await prepareButtonImage(sock, image);
         const btn = new Button(sock)
             .setBody(body)
             .setFooter(FOOTER)
-            .setImage(image);
-        for (const [label, id] of buttons) btn.addReply(label, id);
+            .setImage(headerImage.url, headerImage);
+        for (const [label, id] of buttons) btn.reply(label, id);
         await sendButton(btn, jid, m);
     } catch (error) {
         console.log('[STATUS] Menu button failed, falling back to text:', error?.message || error);
@@ -765,7 +805,7 @@ const smentionCommand = {
             return ctx.reply('📣 *STATUS MENTION*\n\nUsage: ' + (ctx.prefix || '.') + 'smention @94771234567 <text>\nExample: ' + (ctx.prefix || '.') + 'smention @94771234567 Good morning!');
         }
         try {
-            // No sock.sendStatusMention exists in shipped 0.0.9 — a status
+            // No sock.sendStatusMention exists in Dnuz — a status
             // mention is a normal status whose content carries
             // contextInfo.mentionedJid. The mentioned users are added to
             // the audience so the mention reaches them.
@@ -793,53 +833,12 @@ const sstickerCommand = {
             + p + 'ssticker channel <channel-jid> [name]\n'
             + p + 'ssticker music <song-id-or-title> [author]\n\n'
             + 'Music needs a real Meta catalog song ID for artwork — a plain title is used as a best-effort song ID and may render without artwork.';
-        const type = String(ctx.args?.[0] || '').toLowerCase();
-        if (!['location', 'link', 'channel', 'music'].includes(type)) return ctx.reply(usage);
-        let sticker;
-        try {
-            if (type === 'location') {
-                const lat = Number(ctx.args[1]);
-                const lng = Number(ctx.args[2]);
-                const name = clean(ctx.args.slice(3).join(' '), 120);
-                sticker = locationSticker({ latitude: lat, longitude: lng, ...(name ? { name } : {}) });
-            } else if (type === 'link') {
-                const url = String(ctx.args[1] || '').trim();
-                const title = clean(ctx.args.slice(2).join(' '), 120);
-                if (!/^https?:\/\//i.test(url)) return ctx.reply('❌ Give a full URL starting with http:// or https://.\n\n' + usage);
-                sticker = linkSticker({ url, ...(title ? { title } : {}), linkType: StatusLinkType.RASTERIZED_LINK_PREVIEW });
-            } else if (type === 'channel') {
-                const jid = String(ctx.args[1] || '').trim();
-                const name = clean(ctx.args.slice(2).join(' '), 120);
-                if (!isNewsletterJid(jid)) return ctx.reply('❌ The channel JID must end with @newsletter.\n\n' + usage);
-                sticker = channelSticker({ jid, ...(name ? { name } : {}) });
-            } else {
-                // musicSticker REQUIRES a songId or mediaId in shipped
-                // 0.0.9 — a bare title is not enough. Best effort: the
-                // first argument is used as the songId.
-                const songId = String(ctx.args[1] || '').trim();
-                const author = clean(ctx.args.slice(2).join(' '), 120);
-                if (!songId) return ctx.reply(usage);
-                sticker = musicSticker({ songId, title: songId, ...(author ? { author } : {}) });
-            }
-        } catch (error) {
-            return ctx.reply('❌ Sticker failed: ' + String(error?.message || error).slice(0, 200));
-        }
-        const context = getContext(ctx.m?.message);
-        const media = context?.quotedMessage ? getMedia(context.quotedMessage) : null;
-        if (!media || (media.type !== 'image' && media.type !== 'video')) {
-            return ctx.reply('❌ Reply to a photo or video to add a sticker.\n\n' + usage);
-        }
-        if (media.type === 'document') return ctx.reply('❌ This document is not an image or video.');
-        try {
-            const buffer = await downloadBuffer(media.node, media.downloadType || media.type);
-            const mime = String(media.node.mimetype || (media.type === 'image' ? 'image/jpeg' : 'video/mp4'));
-            const payload = media.type === 'image'
-                ? { image: buffer, mimetype: mime, statusStickers: [sticker] }
-                : { video: buffer, mimetype: mime, gifPlayback: false, statusStickers: [sticker] };
-            await postStatus(ctx, payload);
-        } catch (error) {
-            return failPost(ctx, error);
-        }
+        // Dnuz 0.2.3 has NO statusStickers support (no statusStickers
+        // content handling in message-compose.js, no location/link/
+        // channel/music sticker builders) — the sticker cannot be
+        // attached, so the command reports that instead of posting a
+        // sticker-less status. Command name/aliases/usage preserved.
+        return ctx.reply('❌ *Status stickers are not supported on this library (Dnuz Baileys 0.2.3 has no statusStickers API).*\n\n' + usage);
     },
 };
 
@@ -877,16 +876,19 @@ const sgroupCommand = {
             }
             // Group statuses are group messages (not status@broadcast), so
             // there is no echo to wait for — the server ack is the check.
+            // Dnuz sendGroupStatusMessage returns the relayMessage
+            // message-ID STRING (not a message object) — the ack waiter
+            // takes that string directly.
             const ackWaiter = createAckWaiter(ctx.sock);
-            let sent;
+            let sentId;
             try {
-                sent = await ctx.sock.sendGroupStatus(groupJid, { text });
+                sentId = await ctx.sock.sendGroupStatusMessage(groupJid, { text });
             } catch (sendError) {
                 ackWaiter.cancel();
                 throw sendError;
             }
-            if (sent?.key?.id) {
-                const ack = await ackWaiter.wait(sent.key.id, 15000);
+            if (sentId) {
+                const ack = await ackWaiter.wait(String(sentId), 15000);
                 if (!ack.ok) throw new Error(ack.error === 'timeout'
                     ? 'WhatsApp did not confirm the group status (no server ack within 15s). Not posted.'
                     : 'WhatsApp rejected the group status (server ack error ' + ack.error + '). Not posted.');
@@ -1056,7 +1058,12 @@ const sreactCommand = {
         if (!key) return; // silent: nothing to react to
         const emoji = String(ctx.args?.[0] || '❤️').trim() || '❤️';
         try {
-            await ctx.sock.reactToStatus(key, emoji);
+            // Dnuz: reactStatus (alias statusReact) — no reactToStatus.
+            const reactFn = typeof ctx.sock.reactStatus === 'function'
+                ? ctx.sock.reactStatus.bind(ctx.sock)
+                : (typeof ctx.sock.statusReact === 'function' ? ctx.sock.statusReact.bind(ctx.sock) : null);
+            if (!reactFn) throw new Error('Status react is not available on this socket.');
+            await reactFn(key, emoji);
             await react(ctx.sock, ctx.jid, ctx.m, '✅');
         } catch {
             return; // silent on failure
@@ -1079,7 +1086,10 @@ const schannelCommand = {
             return ctx.reply('📢 *CHANNEL STATUS*\n\nUsage: ' + p + 'schannel <channel-jid> <text>\nExample: ' + p + 'schannel 120363012345678901@newsletter Hello channel!');
         }
         try {
-            await ctx.sock.sendNewsletterStatus(jid, { text }, {});
+            // Dnuz: newsletterSendStatus(jid, content, options) — returns
+            // the full generated message. (The previous engine's sendNewsletterStatus
+            // does not exist on Dnuz.)
+            await ctx.sock.newsletterSendStatus(jid, { text }, {});
             await react(ctx.sock, ctx.jid, ctx.m, '✅');
         } catch (error) {
             return failPost(ctx, error);
@@ -1103,13 +1113,58 @@ const schreactCommand = {
             return ctx.reply('📢 *CHANNEL STATUS REACT*\n\nUsage: ' + p + 'schreact <channel-jid> <server-id> [emoji]');
         }
         try {
-            await ctx.sock.sendNewsletterStatusReaction(jid, serverId, emoji);
+            // Dnuz: newsletterReactStatus(jid, serverId, emoji).
+            // (The previous engine's sendNewsletterStatusReaction does not exist.)
+            await ctx.sock.newsletterReactStatus(jid, serverId, emoji);
             await react(ctx.sock, ctx.jid, ctx.m, '✅');
         } catch (error) {
             return failPost(ctx, error);
         }
     },
 };
+
+// --- channel status list parsing (Dnuz returns a raw IQ node) --------
+// Dnuz newsletterFetchStatus returns the raw IQ binary node, not a
+// { statuses: [] } object. Walk it defensively: find the 'statuses'
+// node, then its 'status' children. Each status node carries its server
+// id / timestamp in attrs; the message body, when present, is a JSON
+// string inside an 'enc' child (best-effort parse only — if it does not
+// parse, the entry still lists with its id/time).
+function parseNewsletterStatuses(result) {
+    const out = [];
+    const statusesNode = getBinaryNodeChild(result, 'statuses') || result;
+    const nodes = getBinaryNodeChildren(statusesNode, 'status');
+    for (const node of nodes) {
+        const attrs = node?.attrs || {};
+        const entry = {
+            serverId: attrs.id || attrs.server_id || attrs.serverId || '',
+            t: Number(attrs.t || attrs.timestamp || attrs.time || 0) || null,
+            message: '',
+            mediaType: attrs.type || attrs.media_type || '',
+            viewsCount: attrs.views_count !== undefined ? Number(attrs.views_count) : undefined,
+        };
+        const enc = getBinaryNodeChild(node, 'enc');
+        const raw = enc?.content;
+        const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : (typeof raw === 'string' ? raw : '');
+        if (text) {
+            try {
+                const parsed = JSON.parse(text);
+                const msg = parsed?.message || parsed;
+                entry.message = msg?.conversation || msg?.extendedTextMessage?.text
+                    || msg?.imageMessage?.caption || msg?.videoMessage?.caption || '';
+                if (!entry.mediaType) {
+                    entry.mediaType = msg?.imageMessage ? 'image'
+                        : msg?.videoMessage ? 'video'
+                        : msg?.audioMessage ? 'audio' : 'text';
+                }
+            } catch {
+                entry.message = text.slice(0, 200);
+            }
+        }
+        out.push(entry);
+    }
+    return out;
+}
 
 const schlistCommand = {
     name: 'schlist',
@@ -1126,16 +1181,17 @@ const schlistCommand = {
             return ctx.reply('📢 *CHANNEL STATUS LIST*\n\nUsage: ' + p + 'schlist <channel-jid> [count]\nExample: ' + p + 'schlist 120363012345678901@newsletter 5');
         }
         try {
-            const result = await ctx.sock.getNewsletterStatuses(jid, { count });
-            const list = Array.isArray(result?.statuses) ? result.statuses : [];
+            // Dnuz: newsletterFetchStatus(jid, { count }) returns a raw
+            // IQ node — parsed by parseNewsletterStatuses above.
+            // (The previous engine's getNewsletterStatuses does not exist.)
+            const result = await ctx.sock.newsletterFetchStatus(jid, { count });
+            const list = parseNewsletterStatuses(result);
             if (!list.length) return ctx.reply('📢 No statuses found for this channel.');
             const lines = list.map((entry, index) => {
                 const when = entry.t ? new Date(entry.t * 1000).toLocaleString('en-GB', { timeZone: 'Asia/Colombo', dateStyle: 'medium', timeStyle: 'short' }) : '';
-                const msg = entry.message;
-                const body = typeof msg === 'string' ? msg
-                    : (msg?.conversation || msg?.extendedTextMessage?.text || msg?.imageMessage?.caption || msg?.videoMessage?.caption || '');
-                const kind = entry.mediaType || entry.type || 'text';
-                return (index + 1) + '. 🆔 ' + (entry.serverId ?? entry.id ?? '?')
+                const body = typeof entry.message === 'string' ? entry.message : '';
+                const kind = entry.mediaType || 'text';
+                return (index + 1) + '. 🆔 ' + (entry.serverId || '?')
                     + (when ? ' — ' + when : '')
                     + '\n   ' + kind + (body ? ': ' + clean(body, 200) : '')
                     + (entry.viewsCount !== undefined && entry.viewsCount !== null ? '\n   👁️ ' + entry.viewsCount + ' views' : '');

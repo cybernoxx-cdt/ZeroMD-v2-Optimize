@@ -1,6 +1,9 @@
 // .pr / .prx — Private Relay: send a message into a group that only
-// some members can read, using the socket's sendPrivateRelay
-// (supunfernando-vip-baileys, lib/Socket/spr.js).
+// some members can read, using the socket's sendPrivateRelay —
+// shimmed onto the Dnuz socket by ensurePrivateRelay() from
+// lib/dnuz-compat.js (a port of the previous engine's lib/Socket/spr.js; Dnuz ships
+// no sendPrivateRelay natively, but exposes every primitive it needs).
+// The picker/button code below is unchanged from the previous-engine era.
 //
 // IN A GROUP (existing behaviour, unchanged):
 //   .pr <text>   — include mode: ONLY the named target can read it.
@@ -18,8 +21,9 @@
 // (tap a group, or reply with its number) and the relay is sent to the
 // picked group. Owner-only throughout.
 
-import { Button } from 'supunfernando-vip-baileys';
+import { Button } from '@dnuzi/baileys';
 import { sendButton, sendReply } from '../lib/reply.js';
+import { ensurePrivateRelay } from '../lib/dnuz-compat.js';
 
 const USAGE_GROUP =
     '🔒 *Private Relay*\n\n' +
@@ -107,6 +111,7 @@ function matchGroups(groups, query) {
 }
 
 async function sendRelay(sock, groupJid, mode, targetJid, messageText) {
+    ensurePrivateRelay(sock);
     await sock.sendPrivateRelay(groupJid, { text: messageText }, {
         mode,
         target: [targetJid],
@@ -143,7 +148,7 @@ async function showGroupPicker({ sock, jid, m, prefix, mode, targetJid, text, op
         const picker = new Button(sock)
             .setBody(bodyLines.join('\n'))
             .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-        for (const g of shown) picker.addReply(g.subject.slice(0, 40), `${prefix}prpick ${token} ${g.jid}`);
+        for (const g of shown) picker.reply(g.subject.slice(0, 40), `${prefix}prpick ${token} ${g.jid}`);
         await sendButton(picker, jid, m);
     } catch (error) {
         console.log('[PRIVATE RELAY] Picker buttons failed, using text list:', error?.message || error);
@@ -189,6 +194,10 @@ function makeRelay(mode) {
         onMessage: onPickMessage,
 
         async run({ sock, jid, m, args = [], text = '', reply, prefix }) {
+            // Attach the sendPrivateRelay shim (lib/dnuz-compat.js) on
+            // first use; the guard below still applies if the socket
+            // lacks a primitive the shim needs.
+            ensurePrivateRelay(sock);
             if (typeof sock?.sendPrivateRelay !== 'function') {
                 return reply('⚠️ *Private Relay is not available on this connection.*\n\nThe socket has no sendPrivateRelay — restart the bot and try again.');
             }

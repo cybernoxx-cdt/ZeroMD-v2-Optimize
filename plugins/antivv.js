@@ -8,19 +8,22 @@
 //   no emoji react, no text — the recovered media goes to the inbox
 //   only, nothing is sent to the invoking chat either way.
 //
-// Recovery uses the library's view-once path first: the arrival cache
-// (sock.getViewOnce) and sock.downloadViewOnce, with a direct
-// downloadContentFromMessage fallback on the inner media node. Live
-// upsert messages still carry their mediaKey; quoted view-once messages
-// do NOT (WhatsApp strips it), so .vv reads the original from the bot's
-// message cache first.
+// Recovery uses the library's view-once path first:
+// sock.decryptViewOnce(msg, { type: 'buffer' }) — it unwraps the
+// view-once message (including ephemeral/deviceSent wrappers), looks
+// the original up in the socket's viewOnceCache when the quoted copy
+// lost its mediaKey, and downloads + decrypts the media in one call.
+// Direct downloadContentFromMessage on the inner media node is the
+// fallback. Live upsert messages still carry their mediaKey; quoted
+// view-once messages do NOT (WhatsApp strips it), so .vv reads the
+// original from the bot's message cache first.
 //
 // WIRING NOTE: index.js must call registerAntiVVHook(sock) once per
 // socket (next to the alwaysoffline hook in the connection 'open'
 // handler) for automatic capture to run. `.antivv on` also registers the
 // hook on the current socket as a safety net, exactly like alwaysoffline.
 import mongoose from 'mongoose';
-import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unwrapMessage, containsViewOnce } from '../lib/unwrap.js';
@@ -107,90 +110,52 @@ function mediaOf(content) {
     return null;
 }
 
-// Library view-once cache (supunfernando-vip-baileys): the socket captures
-// view-once media as it arrives when the viewOnceCache socket option is
-// set (index.js). sock.getViewOnce(messageId) returns the cached entry
-// { key, mediaType, mimetype, caption, buffer, capturedAt } or undefined
-// (cache disabled, entry expired after ~5 min, or media withheld).
+// Dnuz view-once path (verified against installed @dnuzi/baileys
+// 0.2.3, utils/view-once.js): the socket has NO getViewOnce(messageId)
+// / downloadViewOnce(msg, 'buffer') methods — those were previous-engine-only.
+// What Dnuz HAS is sock.decryptViewOnce(msg, { type: 'buffer' }), which
+// does the whole old three-path chain in one call:
+//   - unwrapToViewOnce is unnecessary: extractViewOnceMedia unwraps
+//     ephemeral / deviceSent / document-with-caption wrappers itself
+//     (the previous engine's top-level-only bug — a view-once wrapped in
+//     ephemeralMessage throwing "message is not a view-once message"
+//     — does not exist here);
+//   - the quoted-copy case is handled internally: decryptViewOnce
+//     looks the original up in sock.viewOnceCache (keyed by chatJid +
+//     message id) when the quoted message lost its mediaKey;
+//   - the cache stores the MESSAGE (not downloaded bytes) and is
+//     filled synchronously on messages.upsert, so there is no
+//     background-download race to wait out — the old 1.5 s re-check
+//     is gone.
 // Returns a { type, node, buffer } triple in the shape forwardViewOnce
-// expects, or null when there is no usable cache entry.
-function cachedViewOnce(sock, messageId) {
-    if (!sock || typeof sock.getViewOnce !== 'function' || !messageId) return null;
-    let entry = null;
-    try { entry = sock.getViewOnce(messageId); } catch { return null; }
-    if (!entry?.buffer?.length) return null;
-    const type = entry.mediaType === 'image' || entry.mediaType === 'video' || entry.mediaType === 'audio'
-        ? entry.mediaType : null;
-    if (!type) return null;
-    return {
-        type,
-        node: { caption: entry.caption || '', mimetype: entry.mimetype || '', gifPlayback: false, ptt: false },
-        buffer: Buffer.from(entry.buffer),
-    };
-}
-
-// Download a view-once message, best path first:
-//   1. the library's arrival cache via sock.getViewOnce (no download needed);
-//   2. sock.downloadViewOnce(fullMessage, 'buffer') — the library's own
-//      path, which re-uploads/requests the media if the key is missing;
-//   3. direct downloadContentFromMessage on the inner media node (works
-//      only when the node still carries a mediaKey + url/directPath).
-// Throws when all paths fail; the caller decides the user-facing result.
-//
-// ANTIVV FIX (2026-12-18) — two real bugs in this path:
-//   (a) The library's downloadViewOnceMessage checks ONLY the top level
-//       of message.message for a viewOnce wrapper (lib/Utils/messages.js
-//       ~3214: `raw?.viewOnceMessage || raw?.viewOnceMessageV2 ||
-//       raw?.viewOnceMessageV2Extension`, or key.isViewOnce). A view-once
-//       wrapped in ephemeralMessage (disappearing-messages chats/groups)
-//       throws "message is not a view-once message" (400) even though the
-//       media is right there. So strip ONLY the outer non-viewOnce
-//       wrappers (ephemeral / document-with-caption) and pass a message
-//       whose top level IS the viewOnce wrapper to downloadViewOnce.
-//       NOTE: the shared unwrapMessage() is WRONG here — it unwraps
-//       THROUGH the viewOnce wrapper too, down to the bare media node,
-//       which the library then rejects as "not a view-once message".
-//       unwrapToViewOnce stops at the viewOnce wrapper (same walk as the
-//       library's own isViewOnceMessage in view-once-cache.js).
-//   (b) The library's arrival cache downloads in the BACKGROUND
-//       (void capture on messages.upsert). The bot's hook fires on the
-//       same event, so getViewOnce is often still empty when checked.
-//       Wait briefly and re-check the cache before falling back to a
-//       direct download — the cache is the path that works when the
-//       quoted/original message has already lost its media key.
-function unwrapToViewOnce(message) {
-    let current = message || {};
-    for (let i = 0; i < 8; i++) {
-        if (current.viewOnceMessage || current.viewOnceMessageV2 || current.viewOnceMessageV2Extension) break;
-        const next = current.ephemeralMessage?.message || current.documentWithCaptionMessage?.message;
-        if (!next) break;
-        current = next;
-    }
-    return current;
-}
+// expects, or throws when all paths fail; the caller decides the
+// user-facing result.
 async function downloadViewOnceBuffer(sock, message, media) {
-    const cached = cachedViewOnce(sock, message?.key?.id);
-    if (cached) return cached;
-    if (sock && typeof sock.downloadViewOnce === 'function' && message?.message) {
-        // Strip outer wrappers only: the library only recognises a
-        // view-once wrapper at the top level of message.message.
-        const inner = unwrapToViewOnce(message.message);
-        const unwrapped = inner === message.message ? message : { ...message, message: inner };
+    if (sock && typeof sock.decryptViewOnce === 'function' && message?.message) {
         try {
-            const buffer = await sock.downloadViewOnce(unwrapped, 'buffer');
-            if (buffer?.length) {
-                if (Buffer.byteLength(buffer) > MAX_MEDIA_BYTES) throw new Error('Media exceeds the 64 MB AntiVV limit');
-                return { type: media.type, node: media.node, buffer: Buffer.from(buffer) };
+            const result = await sock.decryptViewOnce(message, { type: 'buffer' });
+            if (result?.buffer?.length) {
+                if (result.buffer.length > MAX_MEDIA_BYTES) throw new Error('Media exceeds the 64 MB AntiVV limit');
+                const kind = result.kind || result.type || '';
+                const type = kind === 'imageMessage' ? 'image'
+                    : kind === 'videoMessage' || kind === 'ptvMessage' ? 'video'
+                    : kind === 'audioMessage' ? 'audio' : media.type;
+                return {
+                    type,
+                    node: {
+                        ...(result.node || media.node),
+                        caption: result.caption ?? media.node.caption ?? '',
+                        mimetype: result.mimetype || media.node.mimetype || '',
+                        gifPlayback: !!result.node?.gifPlayback,
+                        ptt: result.ptt ?? !!media.node.ptt,
+                    },
+                    buffer: Buffer.from(result.buffer),
+                };
             }
         } catch (error) {
-            console.log('[ANTIVV] downloadViewOnce failed, falling back to direct download:', error?.message || error);
+            console.log('[ANTIVV] decryptViewOnce failed, falling back to direct download:', error?.message || error);
         }
     }
-    // The library cache may still be downloading — give it a moment
-    // before concluding the media is not cached.
-    await new Promise(r => setTimeout(r, 1500));
-    const cachedLate = cachedViewOnce(sock, message?.key?.id);
-    if (cachedLate) return cachedLate;
     const buffer = await downloadMedia(media.node, media.type);
     return { type: media.type, node: media.node, buffer };
 }
@@ -281,11 +246,11 @@ export function registerAntiVVHook(sock) {
     if (!sock || hookedSockets.has(sock)) return;
     hookedSockets.add(sock);
     // Startup self-check: the capture paths depend on the library's
-    // view-once cache being attached to this socket. If getViewOnce /
-    // downloadViewOnce are missing, the library option was not applied
-    // and captures will fall back to direct download only — log it once
-    // so the run log shows the wiring state instead of silent failure.
-    console.log('[ANTIVV] Hook registered (getViewOnce: ' + (typeof sock.getViewOnce === 'function') + ', downloadViewOnce: ' + (typeof sock.downloadViewOnce === 'function') + ')');
+    // view-once support being attached to this socket. If decryptViewOnce
+    // is missing, the library option was not applied and captures will
+    // fall back to direct download only — log it once so the run log
+    // shows the wiring state instead of silent failure.
+    console.log('[ANTIVV] Hook registered (decryptViewOnce: ' + (typeof sock.decryptViewOnce === 'function') + ', viewOnceCache: ' + (typeof sock.viewOnceCache?.get === 'function') + ')');
     sock.ev.on('messages.upsert', ({ messages }) => {
         for (const m of messages || []) {
             if (!m?.message || m.key?.fromMe) continue;
@@ -357,8 +322,8 @@ const vvCommand = {
         if (!media) return;
         try {
             // The cached original is a full WAMessage, so the library's
-            // downloadViewOnce can use it directly; the arrival cache
-            // (getViewOnce) is tried first inside downloadViewOnceBuffer.
+            // decryptViewOnce can use it directly; the arrival cache
+            // (viewOnceCache) is consulted inside decryptViewOnce first.
             const recovered = await downloadViewOnceBuffer(sock, source, media);
             await forwardViewOnce(sock, source, recovered, recovered.buffer);
             return;
