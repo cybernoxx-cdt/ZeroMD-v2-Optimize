@@ -22,6 +22,7 @@ import { loadSession, sessionHash, validateSessionDir, encryptSessionData, decry
 import { unwrapMessage } from './lib/unwrap.js';
 import { extractCommandText } from './lib/extract-command.js';
 import { isOwnerNumber, findOwnerNumber } from './lib/owner-match.js';
+import { isExtraOwner, loadExtraOwners } from './lib/owners.js';
 import { sendReply, sendButton } from './lib/reply.js';
 import { downloadToFile } from './lib/download.js';
 import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
@@ -746,8 +747,13 @@ async function answerIncoming(voip, sock, callInfo) {
         console.log('✅ Incoming call accepted immediately:', callId);
 
         const latest = getLatestCallMedia()?.file || '';
+        // Batch 13: the WhatsApp-set default is the first candidate — an
+        // incoming call must play the default the owner set, not just the
+        // latest .tourl save or the static config URL.
+        const saved = await getSavedDefaultMedia();
+        const savedUrl = isVideo ? saved.videoUrl : saved.audioUrl;
         const configured = isVideo ? VIDEO_URL : AUDIO_URL;
-        const candidates = [...new Set([latest, configured].filter(Boolean))];
+        const candidates = [...new Set([savedUrl, latest, configured].filter(Boolean))];
         let prepared = null;
         const errors = [];
         for (const candidate of candidates) {
@@ -987,15 +993,43 @@ async function waitForVoip() {
     return VOIP;
 }
 
-// Pick the media source (command link > config link > latest .tourl) and convert it ONCE.
+// Batch 13: the WhatsApp-set default media (.set-audio/.set-video), read
+// from the adapter's MongoDB-backed settings — NOT the static AUDIO_URL /
+// VIDEO_URL constants (config.js env), which is why a default set from
+// WhatsApp never played on .acall/.vcall with no URL. The adapter loads
+// the saved settings from MongoDB non-blocking at boot, so await that
+// load (bounded 3 s) before reading — otherwise a dial right after a
+// restart races the load and wrongly reports "no default set". Returns
+// '' for both when the adapter is not up yet; callers fall back to the
+// static config constants.
+async function getSavedDefaultMedia() {
+    try {
+        const voip = VOIP;
+        if (!voip) return { audioUrl: '', videoUrl: '' };
+        await voip.awaitSettingsLoaded?.(3000);
+        const s = voip.getSettings?.() || {};
+        return {
+            audioUrl: typeof s.audioUrl === 'string' ? s.audioUrl.trim() : '',
+            videoUrl: typeof s.videoUrl === 'string' ? s.videoUrl.trim() : '',
+        };
+    } catch {
+        return { audioUrl: '', videoUrl: '' };
+    }
+}
+
+// Pick the media source (command link > saved default > config link > latest .tourl) and convert it ONCE.
 // Audio always ends up as .ogg, video as .mp4 - whatever the original extension was.
 // With no URL and a saved .tourl PLAYLIST (>1 item), the whole playlist is
 // returned as an array of prepared items so one call plays them back-to-back.
 async function resolveDialMedia(kind, url) {
     let source = url; let sourceLabel = 'command URL';
     if (!source) {
-        const configured = kind === 'video' ? VIDEO_URL : AUDIO_URL;
-        if (configured) { source = configured; sourceLabel = 'config.js media URL'; }
+        // Batch 13: the WhatsApp-set default (.set-audio/.set-video,
+        // MongoDB-backed) wins; the static config URL is only the fallback.
+        const saved = await getSavedDefaultMedia();
+        const savedUrl = kind === 'video' ? saved.videoUrl : saved.audioUrl;
+        const configured = savedUrl || (kind === 'video' ? VIDEO_URL : AUDIO_URL);
+        if (configured) { source = configured; sourceLabel = savedUrl ? 'saved default media URL' : 'config.js media URL'; }
         else {
             // Saved .tourl playlist first: several stacked saves play in order.
             const playlist = getCallMediaPlaylist();
@@ -1134,7 +1168,12 @@ ${texts.footer}`);
     }
     const latest = getLatestCallMedia();
     const savedPlaylist = getCallMediaPlaylist();
-    const configuredDefault = kind === 'video' ? VIDEO_URL : AUDIO_URL;
+    // Batch 13: the WhatsApp-set default counts here — a default saved
+    // with .set-audio/.set-video must not hit the "Set audioUrl in
+    // config.js" error. (Static config is the fallback inside the read.)
+    const saved = await getSavedDefaultMedia();
+    const configuredDefault = (kind === 'video' ? saved.videoUrl : saved.audioUrl)
+        || (kind === 'video' ? VIDEO_URL : AUDIO_URL);
     if (!urls.length && !configuredDefault && !latest?.file && !savedPlaylist.length) return reply(`❌ Set ${kind === 'video' ? 'videoUrl' : 'audioUrl'} in config.js, give a link, or save .tourl media.`);
 
     // Send ONE status message and edit it as the batch progresses.
@@ -1438,9 +1477,17 @@ async function executeCommand(sock, m) {
     // Matching is format-tolerant (lib/owner-match.js): exact digits, or
     // a suffix match for national vs international format — the live log
     // showed owner=false for the owner's own number (batch 10).
+    // Extra owners (added with .addowner, stored in MongoDB) have the
+    // same powers as the main owner number: they can use every
+    // owner-only command. isExtraOwner() is SYNC (cache + background
+    // reload, lib/owners.js) so the gate never awaits. isMainOwner is
+    // true only for the configured owner — .addowner/.delowner are
+    // main-owner-only (an extra owner running them is silently dropped).
     const ownerMatch = findOwnerNumber(senders, OWNERS);
-    const ownerReason = ownerMatch ? 'ownerNumber' : 'none';
+    const extraMatch = !ownerMatch && senders.find((n) => isExtraOwner(n));
+    const ownerReason = ownerMatch ? 'ownerNumber' : extraMatch ? 'extraOwner' : 'none';
     const isOwner = ownerReason !== 'none';
+    const isMainOwner = !!ownerMatch;
 
     if (trimmed.startsWith(prefix)) {
         const maskNum = (n) => { const s = String(n || ''); return s.length > 4 ? s.slice(0, 2) + '…' + s.slice(-2) : s; };
@@ -1486,7 +1533,7 @@ async function executeCommand(sock, m) {
             try {
                 const handled = await activePlugin.onMessage({
                     sock, m, jid, config, prefix, reply, text: trimmed,
-                    args: [], isOwner,
+                    args: [], isOwner, isMainOwner,
                     getCachedMessage, getCachedStatus,
                     state: { plugins: PLUGIN_LIST, pluginCount: PLUGIN_LIST.length }
                 });
@@ -1654,7 +1701,7 @@ async function executeCommand(sock, m) {
 
     if (plugin) {
         const ctx = {
-            sock, m, jid, config, prefix, isOwner, getCachedMessage, getCachedStatus,
+            sock, m, jid, config, prefix, isOwner, isMainOwner, getCachedMessage, getCachedStatus,
             receivedAt,
             args: rawArgs,
             command: name,
@@ -2335,6 +2382,12 @@ if (!haveSession) {
 }
 
 await loadSettings();
+// Warm the extra-owners cache in the background (non-blocking): the
+// owner gate reads it synchronously, and a cold cache would drop an
+// extra owner's first commands until the 60s TTL reload fires. If
+// MongoDB is down the load fails silently and the configured owner
+// still works.
+void loadExtraOwners();
 await loadPlugins();
 // C1: keep-list assertion — the v2 slimming must never silently ship
 // without a kept command (a missing plugin file would otherwise only
