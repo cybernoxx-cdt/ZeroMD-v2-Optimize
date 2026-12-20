@@ -21,6 +21,7 @@ import config from './config.js';
 import { loadSession, sessionHash, validateSessionDir, encryptSessionData, decryptSessionData } from './session.js';
 import { unwrapMessage } from './lib/unwrap.js';
 import { extractCommandText } from './lib/extract-command.js';
+import { isOwnerNumber, findOwnerNumber } from './lib/owner-match.js';
 import { sendReply, sendButton } from './lib/reply.js';
 import { downloadToFile } from './lib/download.js';
 import { MSG_CACHE_MAX, VOIP_SLOT_TIMEOUT_MS } from './lib/constants.js';
@@ -224,7 +225,7 @@ ${CALL_ON
     ? 'Configured media auto-plays only for incoming one-to-one calls.'
     : 'The bot ignores calls until you turn it ON.'}
 
-Use ${prefix}call-menu for all commands.
+Use ${prefix}callhelp for all commands.
 
 ${texts.footer}`;
 
@@ -1390,7 +1391,12 @@ async function executeCommand(sock, m) {
     // Skip the round-trip entirely when senderNumbers() already yielded a
     // PN (C2) — the LID lookup is only needed for LID-only senders.
     try {
-        if (m.key?.fromMe !== true && senders.length === 0) {
+        // Resolve LID→PN whenever the owner is NOT yet recognised — not
+        // only when senders is empty (batch 10): a non-matching entry in
+        // senders (bare LID digits, a stale PN) used to skip this block
+        // entirely, so the true owner PN was never found and every
+        // ownerOnly command died silently at the `allowed` gate.
+        if (m.key?.fromMe !== true && !senders.some((n) => isOwnerNumber(n, OWNERS))) {
         const lidCandidates = [m.key?.participant, m.key?.participantAlt, m.key?.remoteJid, m.key?.remoteJidAlt, m.participant, m.sender]
             .filter(v => typeof v === 'string' && v.endsWith('@lid'));
         for (const lid of [...new Set(lidCandidates)]) {
@@ -1429,7 +1435,10 @@ async function executeCommand(sock, m) {
     // Session 2 command arrived as fromMe). The owner sends commands from
     // his owner number, so this single check is sufficient. The reason is
     // logged with every command so a non-owner must never show owner=true.
-    const ownerMatch = senders.find(number => OWNERS.includes(number));
+    // Matching is format-tolerant (lib/owner-match.js): exact digits, or
+    // a suffix match for national vs international format — the live log
+    // showed owner=false for the owner's own number (batch 10).
+    const ownerMatch = findOwnerNumber(senders, OWNERS);
     const ownerReason = ownerMatch ? 'ownerNumber' : 'none';
     const isOwner = ownerReason !== 'none';
 
@@ -1538,7 +1547,16 @@ async function executeCommand(sock, m) {
     const publicAllowed = BOT_MODE !== 'self'
         && ((plugin && !plugin.ownerOnly) || isMenu || isPing || (isCall && arg !== 'on' && arg !== 'off'));
     const allowed = isOwner || publicAllowed;
-    if (!allowed) return;
+    if (!allowed) {
+        // Owner-gated commands must never vanish without a trace (batch
+        // 10): log the masked sender + masked configured owners so a
+        // broken owner check (wrong OWNER_NUMBER secret, national format,
+        // unmapped LID) is visible in the run log. The chat stays silent
+        // for non-owners — only the console learns why.
+        const mask = (n) => { const s = String(n || ''); return s.length > 4 ? s.slice(0, 2) + '…' + s.slice(-2) : s; };
+        console.log(`${SESSION_LABEL} 🔒 Command blocked (owner-gate): ${name || '(empty)'} | sender=${senders.map(mask).join(',') || '?'} | owners=${OWNERS.map(mask).join(',') || '(none)'}`);
+        return;
+    }
 
     const reply = (t) => sendReply(sock, jid, { text: t }, m);
 

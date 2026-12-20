@@ -42,7 +42,10 @@ function resolveTargetJid(ctx, arg) {
         const num = clean(arg);
         if (num.length >= 6) return `${num}@s.whatsapp.net`;
     }
-    const ctxInfo = m.message?.extendedTextMessage?.contextInfo;
+    // Batch 10: m itself may be absent (a caller without a message) — the
+    // old `m.message?.` threw TypeError on undefined m instead of falling
+    // through to the usage reply.
+    const ctxInfo = m?.message?.extendedTextMessage?.contextInfo;
     if (ctxInfo?.mentionedJid?.[0]) return String(ctxInfo.mentionedJid[0]);
     if (ctxInfo?.participant) return String(ctxInfo.participant);
     if (jid && !jid.endsWith('@g.us')) return jid;
