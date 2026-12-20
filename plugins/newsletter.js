@@ -1,4 +1,4 @@
-// .nl — WhatsApp Channel (newsletter) management via Kurosaki Baileys.
+// .nl — WhatsApp Channel (newsletter) management via Dnuz Baileys.
 // Uses the socket's newsletter methods (WMEX queries). Owner-only: these
 // act on the bot account's channel subscriptions.
 //   .nl follow <channel-jid|invite-url>
@@ -88,7 +88,11 @@ export default {
                 if (!rest) return reply('❌ Give a channel JID or invite URL.\n\n' + usage);
                 let meta = null;
                 if (isChannelUrl(rest)) {
-                    meta = await sock.cekIDSaluran(rest);
+                    // Dnuz has no cekIDSaluran (previous-engine-only invite resolver).
+                    // newsletterMetadata forwards the type verbatim to the
+                    // WMEX metadata query, which accepts 'INVITE' alongside
+                    // 'JID' — the invite code is the part after /channel/.
+                    meta = await sock.newsletterMetadata('INVITE', channelIdOf(rest));
                 } else if (isNewsletterJid(rest)) {
                     meta = await sock.newsletterMetadata('JID', rest);
                 } else {

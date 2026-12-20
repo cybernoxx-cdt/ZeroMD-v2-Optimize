@@ -1,7 +1,10 @@
-// .step — demo of Kurosaki's sendMetaStep (Meta AI-style progress steps).
+// .step — demo of Dnuz's sendMetaStep (Meta AI-style progress steps).
 // Sends one progress message, then edits it through 3 steps and finishes.
 // Useful as the pattern for long operations (downloads, uploads, calls).
 //   .step <title>
+// Dnuz 0.2.3 has NO sendMetaStep, so the guard below replies that
+// progress steps are unavailable — the command is kept (name/aliases
+// preserved) and degrades gracefully instead of being deleted.
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export default {

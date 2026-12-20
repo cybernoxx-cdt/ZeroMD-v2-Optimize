@@ -1,4 +1,5 @@
-import { Button, Carousel } from 'supunfernando-vip-baileys';
+import { Button, Carousel } from '@dnuzi/baileys';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { sendReply, sendButton } from '../lib/reply.js';
 import { sendNativeMenuIntro, getMenuImage } from '../lib/menu-media.js';
 
@@ -162,33 +163,35 @@ function categoryCaption(key, groups, prefix) {
   return text.length > 220 ? text.slice(0, 217) + '…' : (text || 'No commands yet.');
 }
 
-// `.menu all` as a Supun Fernando VIP Baileys Carousel (one card per
-// category, image + Open button). Falls back to the plain text list
-// whenever the carousel cannot be built or sent — the text list is the
-// proven path and must never be lost to a richer card.
-// Library notes (verified against lib/MessageBuilder/index.js):
-// - Carousel has NO .card(cb) helper and no CardBuilder — each card is
-//   built with the Button builder (.toCard()) and added with addCard().
-// - Carousel inherits setBody()/setFooter() from BaseBuilder.
-// - A card's header must carry media: addCard() throws unless
-//   header.hasMediaAttachment, so every card carries the menu image
-//   (Button.setImage(buffer) sets it).
+// `.menu all` as a Dnuz Carousel (one card per category, image + Open
+// button). Falls back to the plain text list whenever the carousel
+// cannot be built or sent — the text list is the proven path and must
+// never be lost to a richer card.
+// Library notes (verified against @dnuzi/baileys src/foundation/builders.js):
+// - Carousel has no .setBody() — caption goes via .setCaption().
+// - Cards are built with the Button builder (.toCard()) and added with
+//   .card() (there is no addCard()).
+// - A card's header must carry media: send() uploads c.image/c.video
+//   when the header has none, so every card carries the menu image
+//   (Button.setImage(url, imageMessage) — the Buffer is uploaded once
+//   here via prepareButtonImage and the uploaded header is reused).
 // - Button.setTitle() is the card header title; setBody() is the card text.
 async function sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups) {
   const keys = orderedCategoryKeys(groups).filter(key => key !== 'all');
   if (keys.length < 2 || keys.length > 10) return false;
   const image = await getMenuImage();
+  const headerImage = await prepareButtonImage(sock, image);
   const carousel = new Carousel(sock)
-    .setBody('📚 *All Commands* — pick a category to open it.')
+    .setCaption('📚 *All Commands* — pick a category to open it.')
     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
   for (const key of keys) {
-    const card = await new Button(sock)
+    const card = new Button(sock)
       .setTitle(LABELS[key] || key)
       .setBody(categoryCaption(key, groups, prefix))
-      .setImage(image)
-      .addReply('▶ Open', prefix + 'menu ' + key)
+      .setImage(headerImage.url, headerImage)
+      .reply('▶ Open', prefix + 'menu ' + key)
       .toCard();
-    carousel.addCard(card);
+    carousel.card(card);
   }
   await sendButton(carousel, jid, m);
   return true;
@@ -210,10 +213,9 @@ export default {
 
     if (selected) {
       if (selected === 'all' || selected === 'allcmd' || selected === 'allcmds') {
-        // Richer first: a category carousel (Supun Fernando VIP Baileys
-        // Carousel builder). Any failure — too few categories, image or
-        // send error — falls back to the plain text list below, which is
-        // the proven path.
+        // Richer first: a category carousel (Dnuz Carousel builder).
+        // Any failure — too few categories, image or send error — falls
+        // back to the plain text list below, which is the proven path.
         try {
           if (await sendAllCommandsCarousel({ sock, jid, m, prefix, config }, groups)) return;
         } catch (error) {

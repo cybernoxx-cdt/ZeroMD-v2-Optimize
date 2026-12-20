@@ -1,8 +1,6 @@
 // .album — collect 2+ photos/videos and send them as ONE WhatsApp album.
-// Kurosaki note: makeHelper() (which adds sock.sendAlbum /
-// sock.sendAlbumMessage) is exported but NEVER called by the library or
-// by index.js, so those helpers do not exist on the bot's socket. This
-// plugin therefore re-implements the album send with public API only:
+// Dnuz note: there is no makeHelper()/sock.sendAlbum on this library
+// either, so this plugin still re-implements the album send with public API only:
 // generateWAMessageFromContent (albumMessage header) +
 // generateWAMessage + sock.relayMessage for each item (the same
 // algorithm as the fork's sendAlbumMessage, against public exports).
@@ -16,7 +14,7 @@
 //   `.album cancel` clears the collection. Collections expire after
 //   10 minutes. Caption-less photos ARE collected: the hook listens to
 //   messages.upsert directly, not to command text.
-import { downloadContentFromMessage, generateWAMessage, generateWAMessageFromContent, generateMessageIDV2 } from 'supunfernando-vip-baileys';
+import { downloadContentFromMessage, generateWAMessage, generateWAMessageFromContent, generateMessageIDV2 } from '@dnuzi/baileys';
 import crypto from 'node:crypto';
 import { unwrapMessage } from '../lib/unwrap.js';
 

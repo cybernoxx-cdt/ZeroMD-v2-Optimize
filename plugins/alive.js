@@ -10,7 +10,8 @@
 // image is unavailable, and the voice note is still optional (its failure
 // never cancels the card).
 import { formatUptime } from '../lib/plugin-utils.js';
-import { Button } from 'supunfernando-vip-baileys';
+import { Button } from '@dnuzi/baileys';
+import { prepareButtonImage } from '../lib/dnuz-compat.js';
 import { sendReply, sendButton } from '../lib/reply.js';
 import { spawn } from 'node:child_process';
 import ffmpegPath from 'ffmpeg-static';
@@ -163,34 +164,36 @@ export default {
         // max(image, audio + convert) instead of the sum of both.
         await warmupAssets();
 
-        // Supun Fernando VIP Baileys Button builder — the Dnuz-style
-        // `{ image, caption, nativeFlow }` sendMessage shape does NOT exist
-        // in this library either: sendMessage silently drops the
-        // nativeFlow, so the card arrived as image + text with NO buttons
-        // (reported live 2026-12-17). The Button builder
-        // (addCopy/addUrl/addReply) is the only path that renders buttons
-        // — same as the connect notice + menu card.
+        // Dnuz Button builder — the Dnuz-style `{ image, caption,
+        // nativeFlow }` sendMessage shape does NOT exist in this library
+        // either: sendMessage silently drops the nativeFlow, so the card
+        // arrived as image + text with NO buttons (reported live
+        // 2026-12-17). The Button builder (.copy/.url/.reply) is the
+        // only path that renders buttons — same as the connect notice +
+        // menu card.
         // Build the card. NOTE (Finding 1, corrected): the image stays
-        // the cached Buffer, NOT the URL. The Button builder calls
-        // prepareWAMessageMedia with ONLY { upload } — it never passes
-        // the socket's mediaCache — so a URL here would be re-downloaded
-        // AND re-uploaded on every .alive. The in-memory Buffer at
-        // least skips the re-download. (The voice note below DOES go
-        // through plain sendMessage, where the mediaCache works, so it
-        // is URL-based.)
-        const buildCard = (image) => {
+        // the cached Buffer, NOT the URL. Dnuz Button.setImage(url,
+        // imageMessage) stores the URL verbatim and never uploads, so
+        // the Buffer is uploaded once here via prepareButtonImage
+        // (lib/dnuz-compat.js) — the in-memory Buffer at least skips
+        // the re-download. (The voice note below DOES go through plain
+        // sendMessage, where the mediaCache works, so it is URL-based.)
+        const buildCard = async (image) => {
             const btn = new Button(sock)
                 .setBody(caption)
                 .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱');
-            if (image) btn.setImage(image);
-            if (number) btn.addCopy('📋 Copy Owner Number', `+${number}`);
-            if (waLink) btn.addUrl('💬 Open WhatsApp', waLink);
-            btn.addReply('🏓 Ping Test', `${prefix}ping`);
-            btn.addReply('📜 Command Menu', `${prefix}menu`);
+            if (image) {
+                const headerImage = await prepareButtonImage(sock, image);
+                btn.setImage(headerImage.url, headerImage);
+            }
+            if (number) btn.copy('📋 Copy Owner Number', `+${number}`);
+            if (waLink) btn.url('💬 Open WhatsApp', waLink);
+            btn.reply('🏓 Ping Test', `${prefix}ping`);
+            btn.reply('📜 Command Menu', `${prefix}menu`);
             return btn;
         };
         try {
-            await sendButton(buildCard(cachedImage), jid, m);
+            await sendButton(await buildCard(cachedImage), jid, m);
         } catch (error) {
             console.warn('[ALIVE CARD] Button card failed; sending text fallback:', error?.message || error);
             await sendReply(sock, jid, { text: caption }, m);

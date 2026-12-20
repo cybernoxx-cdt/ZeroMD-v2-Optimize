@@ -1,12 +1,12 @@
 // .asticker — turn a replied audio/voice note into a sticker-audio
-// message (plays the audio with a sticker, Kurosaki sendStickerAudio).
+// message (plays the audio with a sticker, Dnuz sendStickerAudio).
 //   Reply to an audio/voice message with .asticker
 //   (Optional: send .asticker as the caption of an image to attach that
 //   image as the sticker.)
 // The quoted audio is fetched from the bot's message cache first —
 // WhatsApp strips the media key from quoted messages, so the cached
 // original is required to download it (same pattern as .link / .vv).
-import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import { unwrapMessage } from '../lib/unwrap.js';
 
 const MAX_AUDIO_BYTES = 16 * 1024 * 1024;

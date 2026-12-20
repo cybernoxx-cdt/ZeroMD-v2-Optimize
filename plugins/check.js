@@ -1,7 +1,7 @@
 // .check — WhatsApp number status via the registration endpoint.
 // The check is implemented in lib/check-status.js (registration endpoint
-// only, using supunfernando-vip-baileys' exported mobileRegisterExists /
-// parsePhoneNumberParts — no GraphQL lookup). This is the
+// only, using the ported mobileRegisterExists / parsePhoneNumberParts
+// in lib/dnuz-compat.js — no GraphQL lookup). This is the
 // registration-endpoint ground truth: it asks WhatsApp's own registration
 // service whether the number exists, is banned, or needs the official
 // client. No socket is needed; the check runs standalone against the

@@ -1,11 +1,14 @@
-// AI Rich messages — Kurosaki's Meta-AI-style rich formats.
-//   .table <title> | <h1,h2> | <r1c1,r1c2;;r2c1,r2c2>  (sendTableV2)
-//   .code <lang> <code>                                (sendCodeBlockV2)
-//   .link <text with https://links>                     (sendLinkV2)
-//   .rich <text>                                        (sendRichMessage: text + table mix)
+// AI Rich messages — Dnuz Meta-AI-style rich formats.
+//   .table <title> | <h1,h2> | <r1c1,r1c2;;r2c1,r2c2>  (sock.sendTable)
+//   .code <lang> <code>                                (sock.sendCodeBlock)
+//   .link <text with https://links>                     (sock.sendLink)
+//   .rich <text>                                        (sock.sendRichFromObject)
 // These render as botForwardedMessage rich responses. Whether WhatsApp
 // renders them richly in every chat is unproven — they are the library's
 // own helpers, so a failure here is a real send error, not a guess.
+// Dnuz notes: there is no sendTableV2 / sendCodeBlockV2 / sendLinkV2 —
+// the V1 names above are the Dnuz methods. Dnuz's sendTable/sendLink
+// ignore the opts argument, so the footer is dropped on those two.
 const footer = '▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱';
 
 const tableCommand = {
@@ -24,8 +27,14 @@ const tableCommand = {
         const [title, headers, ...rowParts] = parts;
         const rows = rowParts.join('|').trim();
         if (!rows) return reply('❌ Give at least one data row.');
+        // Dnuz sendTable(jid, title, headers[], rows[][], quoted):
+        // headers are a CSV, rows are ';;'-separated CSV lines. Ragged
+        // rows are padded by the library (toTableMetadata normalises).
+        const headerCells = headers.split(',').map(s => s.trim());
+        const rowCells = rows.split(';;').map(row => row.split(',').map(s => s.trim()));
+        if (!headerCells.length || !rowCells.length) return reply('❌ Give at least one data row.');
         try {
-            await sock.sendTableV2(jid, [title, headers, rows], m, { footer });
+            await sock.sendTable(jid, title, headerCells, rowCells, m);
         } catch (error) {
             return reply('❌ Table send failed: ' + (error?.message || 'Unknown error'));
         }
@@ -47,7 +56,8 @@ const codeCommand = {
             return reply('❌ Usage: ' + prefix + 'code <lang> <code>\nExample: ' + prefix + 'code js const a = 1;');
         }
         try {
-            await sock.sendCodeBlockV2(jid, code, m, { language });
+            // Dnuz sendCodeBlock(jid, code, quoted, { language }).
+            await sock.sendCodeBlock(jid, code, m, { language });
         } catch (error) {
             return reply('❌ Code block send failed: ' + (error?.message || 'Unknown error'));
         }
@@ -69,7 +79,9 @@ const linkCommand = {
             return reply('❌ Usage: ' + prefix + 'link2 <text with https://links>\nExample: ' + prefix + 'link2 Read more at https://example.com');
         }
         try {
-            await sock.sendLinkV2(jid, body, links, m, { footer });
+            // Dnuz sendLink(jid, text, links[], quoted) — links become
+            // AI Rich sources; the footer opt is dropped (ignored).
+            await sock.sendLink(jid, body, links, m);
         } catch (error) {
             return reply('❌ Link message send failed: ' + (error?.message || 'Unknown error'));
         }
@@ -87,21 +99,19 @@ const richCommand = {
     async run({ sock, jid, m, text = '', reply, prefix }) {
         const body = String(text || '').trim();
         if (!body) return reply('❌ Usage: ' + prefix + 'rich <text>');
-        const submessages = [
-            { messageType: 2, messageText: body },
-            {
-                messageType: 4,
-                tableMetadata: {
-                    title: 'Zero MD',
-                    rows: [
-                        { items: ['Engine', 'Kurosaki Baileys 1.0.8'] },
-                        { items: ['Tip', 'Use .table for full tables'] },
-                    ],
-                },
-            },
-        ];
         try {
-            await sock.sendRichMessage(jid, submessages, m);
+            // Dnuz has no sendRichMessage(submessages[]) — the submessage
+            // array shape was previous-engine-only. sendRichFromObject builds the
+            // same text + table mix from a plain spec object.
+            await sock.sendRichFromObject(jid, {
+                title: 'Zero MD',
+                text: body,
+                table: [
+                    ['Engine', 'Dnuz Baileys 0.2.3'],
+                    ['Tip', 'Use .table for full tables'],
+                ],
+                footer,
+            }, { quoted: m });
         } catch (error) {
             return reply('❌ Rich message send failed: ' + (error?.message || 'Unknown error'));
         }

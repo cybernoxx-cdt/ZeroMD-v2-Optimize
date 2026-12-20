@@ -1,4 +1,4 @@
-import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 import { saveLatestCallMedia, saveCallMediaToPlaylist, clearCallMediaPlaylist, MAX_PLAYLIST_ITEMS } from '../lib/media-store.js';
 
 function unwrap(message) {
@@ -68,6 +68,9 @@ async function readStream(stream) {
 }
 
 async function downloadMedia(found) {
+  if (!found.node?.mediaKey || (typeof found.node.mediaKey === 'string' && !found.node.mediaKey.length)) {
+    throw new Error('The quoted media has no download key. Ask the sender to send it again as normal media.');
+  }
   if (!found.node?.url && !found.node?.directPath) {
     throw new Error('The quoted media has no WhatsApp download path. Ask the sender to send it again as normal media.');
   }

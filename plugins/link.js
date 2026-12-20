@@ -1,5 +1,5 @@
 // .link — upload replied WhatsApp media to DNUZ and return its public URL.
-import { downloadContentFromMessage } from 'supunfernando-vip-baileys';
+import { downloadContentFromMessage } from '@dnuzi/baileys';
 
 const BASE = ((ctx) => (ctx?.config?.hosts?.dnuzApiBase || process.env.DNUZ_API_BASE || 'https://db.dnuz.top'));
 const LINK_EXPIRY_SECONDS = 7 * 24 * 3600; // links expire after 7 days (was: never)
@@ -43,6 +43,9 @@ function getMedia(ctx) {
 }
 
 async function download(found) {
+    if (!found.node?.mediaKey || (typeof found.node.mediaKey === 'string' && !found.node.mediaKey.length)) {
+        throw new Error('Media download key not found. Send the media again from WhatsApp.');
+    }
     if (!found.node?.url && !found.node?.directPath) {
         throw new Error('Media download path not found. Send the media again from WhatsApp.');
     }
