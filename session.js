@@ -3,6 +3,18 @@
 //  config.js / SESSION_ID එකෙන් WhatsApp session එක ./session folder එකට restore කරනවා.
 //  Supported: Base64 (creds JSON) | raw creds.json content | MEGA link (url හෝ ID#KEY)
 // ============================================================
+// DNUZ NOTE (Phase 2): this file is library-agnostic — it imports no
+// Baileys package and only restores session FILES into SESSION_DIR, so
+// it needs no migration. The Baileys auth-state call it feeds is
+// useMultiFileAuthState() in index.js (now @dnuzi/baileys), which reads
+// the same layout this file writes: creds.json plus
+// <type>-<id>.json key files (identical to the Supun layout — same
+// upstream Baileys creds shape, same BufferJSON encoding). Mega link,
+// Base64 and raw-JSON loading below is UNCHANGED; the live sessions'
+// lifeline is preserved exactly. (There is no `mongo&` branch here —
+// that is the v1 pair-site format; v2 sessions load via Mega/Base64
+// as before, and index.js separately persists the live session to
+// MongoDB via saveSession().)
 
 import fs from 'fs';
 import path from 'path';
