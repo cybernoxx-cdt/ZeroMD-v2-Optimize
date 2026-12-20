@@ -9,7 +9,7 @@ import makeWASocket, {
     makeCacheableSignalKeyStore,
     Browsers,
     Button,
-} from 'supunfernando-vip-baileys';
+} from '@dnuzi/baileys';
 import fs from 'fs';
 import crypto from 'crypto';
 import path from 'path';
@@ -29,7 +29,8 @@ import { sendMenuMedia, getMenuImage } from './lib/menu-media.js';
 import { sendConnectNotice, scheduleConnectRetry, isConnectNoticeSent, markConnectNoticeSent } from './lib/connect-notice.js';
 import { prepare as prepareConverted, setBinaries, cleanCache } from './lib/media-convert.js';
 import { getReconnectDelay } from './lib/reconnect-policy.js';
-import { createVoipAdapter } from './lib/supun-voip.js';
+import { prepareButtonImage } from './lib/dnuz-compat.js';
+import { createVoipAdapter } from './lib/dnuz-voip.js';
 import { createCallScreener } from './lib/call-screener.js';
 
 // ---- Safe, concise logging: never print Signal ratchet/session objects ----
@@ -130,14 +131,15 @@ const SESSION_LABEL = process.env.SESSION_INDEX ? `[Session ${process.env.SESSIO
 console.log(`${SESSION_LABEL} 🧩 ${config.botName} starting`);
 
 // ================= BAILEYS EXPORTS =================
-// supunfernando-vip-baileys: direct named imports (ESM, main
-// lib/index.js). The package ships NO key/license validation in
-// socket.js (no SUPUN_KEY/vipKey/licenseKey anywhere) — do NOT add a
-// `key` option to makeWASocket. If the socket throws "Unauthorized"
-// at runtime, that is a library-side blocker to report, not something
-// to work around with a key.
+// @dnuzi/baileys 0.2.3: direct named imports (ESM, main src/index.js).
+// The package ships NO key/license validation in socket-core.js (no
+// key/vipKey/licenseKey anywhere) — do NOT add a `key` option to
+// makeWASocket. If the socket throws "Unauthorized" at runtime, that is
+// a library-side blocker to report, not something to work around with
+// a key. NOTE: importing the package prints a colourful Dnuz banner to
+// stdout — harmless.
 if (typeof makeWASocket !== 'function' || typeof useMultiFileAuthState !== 'function') {
-    console.log('❌ supunfernando-vip-baileys exports missing makeWASocket/useMultiFileAuthState');
+    console.log('❌ @dnuzi/baileys exports missing makeWASocket/useMultiFileAuthState');
     process.exit(1);
 }
 
@@ -447,10 +449,10 @@ function watchCall(call, label) {
 
 
 // The library's VoIP Call has no native numeric state — the adapter
-// fakes one (2 ringing / 5 connecting / 6 connected / 0 ended; see
-// lib/supun-voip.js). States 4 (AcceptSent) / 5 (AcceptReceived) never
-// occur as such — the adapter maps Connecting to 5, so the
-// "answered" branch below still fires; the 'connected' event covers it.
+// fakes one (2 ringing / 6 connected / 0 ended; see lib/dnuz-voip.js).
+// States 4 (AcceptSent) / 5 (AcceptReceived) never occur on Dnuz — the
+// "answered" branch below is dead code on this engine; the 'connected'
+// event covers it.
 function watchCallState(call, onState) {
     let last = -1;
     const timer = setInterval(() => {
@@ -570,7 +572,7 @@ async function armAutoHangup(call, file, label, startNow = false, totalDurationM
     }
 }
 // Incoming-call playback is handled by the VoIP adapter
-// (lib/supun-voip.js: playIncoming → AudioPlayer/VideoPlayer).
+// (lib/dnuz-voip.js: playIncoming → coordinator loadAudio/loadVideo).
 
 // ================= SESSION =================
 const SESSION_DIR = process.env.SESSION_DIR || (fs.existsSync('./auth_baileys/creds.json') ? './auth_baileys' : './session');
@@ -725,7 +727,7 @@ function markCallEnded(callId, reason = '') {
 
 // Answer incoming one-to-one calls and play the configured/.tourl media
 // through the VoIP adapter (acceptIncoming returns a PendingCall shim;
-// playIncoming swaps real media in — see lib/supun-voip.js).
+// playIncoming swaps real media in — see lib/dnuz-voip.js).
 async function answerIncoming(voip, sock, callInfo) {
     const callId = callInfo.id;
     const from = callInfo.from || callInfo.chatId;
@@ -835,11 +837,12 @@ async function testUdpConnectivity() {
 }
 
 async function setupVoip(sock) {
-    // supunfernando-vip-baileys has a built-in VoIP engine (sock.voip —
-    // VoipClient / WaVoipCoordinator, no @roamhq/wrtc relay, no tcToken,
-    // no native module beyond node-datachannel). The adapter
-    // (lib/supun-voip.js) owns that engine; index.js only drives it
-    // through the adapter's onIncoming/acceptIncoming API.
+    // Phase 4: the VoIP adapter (lib/dnuz-voip.js) drives the Dnuz VoIP
+    // engine (@dnuzi/baileys/voip — Voip/VoipController, no @roamhq/wrtc
+    // relay, no tcToken, no native module beyond ffmpeg/ffprobe).
+    // Setup failure is caught + retried by the C4 timer. index.js only
+    // drives the adapter through onIncoming/acceptIncoming — those call
+    // sites are unchanged by this migration.
     // ffmpeg/ffprobe only (already on PATH via start()).
     fs.mkdirSync(process.env.TMP_DIR || './tmp', { recursive: true });
     // Fire-and-forget: the verdict lands in the log, it never blocks VoIP.
@@ -851,6 +854,10 @@ async function setupVoip(sock) {
         // Honour the configured call limit (CALL_LIMIT env > config, cap 50).
         maxConcurrentCalls: MAX_CONCURRENT_CALLS,
         callResolution: config.voip?.callResolution || '480p',
+        // Default media URLs for .accept / .vcall-play / .vidcall-play
+        // when no URL is given (persisted settings override these).
+        audioUrl: AUDIO_URL,
+        videoUrl: VIDEO_URL,
     });
     VOIP = voip;
     console.log(`${SESSION_LABEL} 📡 VoIP listening (Zero MD)`);
@@ -897,20 +904,17 @@ async function setupVoip(sock) {
     }
 
     // Incoming offers — the ONLY offer path — arrive through the
-    // adapter's onIncoming(). Under the new library that is
-    // `sock.voip.onIncoming()`: after `sock.voip.listen()` connects the
-    // VoipClient, WaVoipCoordinator emits 'call_incoming' per ringing
-    // offer and the listener receives
-    // { callId, jid, creator, isVideo, canAccept, info }. The adapter
-    // normalises that into its own shape ({ id, caller/from, isVideo,
-    // isGroup, groupJid }); the handler below accepts BOTH shapes, so a
+    // adapter's onIncoming(). The adapter normalises the engine's
+    // offer into its own shape ({ id, caller/from, isVideo, isGroup,
+    // groupJid }) and enforces the blocklist + call-mode filter before
+    // forwarding; the handler below accepts BOTH shapes, so a
     // pass-through adapter shape also works. `sock.ev.on('call')` ALSO
-    // fires an 'offer' for the same call, so the ev handler below
-    // handles ONLY terminate/reject/timeout and IGNORES offers;
-    // answering from both would double-handle (and the second accept
-    // would fail: the offer stops ringing once the first accept
-    // starts). The adapter's acceptIncoming() answers via its
-    // ringing-offer registry (see lib/supun-voip.js).
+    // fires an 'offer' for the same call (Dnuz emits 'call' from
+    // messages-recv.js), so the ev handler below handles ONLY
+    // terminate/reject/timeout and IGNORES offers; answering from both
+    // would double-handle (and the second accept would fail: the offer
+    // stops ringing once the first accept starts). The adapter's
+    // acceptIncoming() answers on silence (see lib/dnuz-voip.js).
     voip.onIncoming(async (incoming) => {
         try {
             const callId = incoming?.callId ?? incoming?.id;
@@ -1062,11 +1066,11 @@ async function dialPrepared(kind, number, prepared, sock = null) {
     return call;
 }
 
-// supunfernando-vip-baileys TRUE group call (.gcall plugin): one shared
-// call — every group member rings into it and members hear each other
-// (see lib/supun-voip.js). If the server rejects the group offer with
-// 427, the manager falls back to a call link (linkFallback: true). Same
-// conversion / limits as one-to-one manual calls.
+// Group multi-dial (.gcall plugin): Dnuz has NO true group-call API,
+// so callGroup() dials every group member as a separate 1:1 call
+// (see lib/dnuz-voip.js) — members do NOT hear each other. The
+// per-member outcome lives on call.results. Same conversion / limits
+// as one-to-one manual calls.
 async function dialGroup(groupJid, url) {
     const voip = await waitForVoip();
     if (getActiveVoipCalls(voip) >= MAX_CONCURRENT_CALLS) {
@@ -1077,9 +1081,9 @@ async function dialGroup(groupJid, url) {
     const call = await voip.callGroup(groupJid, prepared.file, prepared.kind);
     const callId = call?.callId ?? call?.id;
     if (!callId) throw new Error('Group call did not return a callId.');
-    // True group call: if the call object came back without a live call
-    // attached (all members failed), fail loudly instead of reporting a
-    // started call. The per-target result lives on call.results.
+    // Multi-dial: if the handle came back without a live call attached
+    // (all members failed), fail loudly instead of reporting a started
+    // call. The per-target result lives on call.results.
     if (call.results && !call.results.some(r => r.call)) {
         const firstErr = call.results.find(r => r.error)?.error;
         throw new Error('No group member could be dialled' + (firstErr ? `: ${firstErr.message || firstErr}` : '.'));
@@ -1563,14 +1567,18 @@ async function executeCommand(sock, m) {
             const cardBody = `✨ *Zero MD — Mode Config*\n\n📌 *Current Mode:* \`${modeNames[BOT_MODE]}\`\n\n*Pick a mode below:*\n• *Public* — \`Everyone, everywhere\`\n• *Private* — \`Owner only\`\n• *Groups Only* — \`Groups only\`\n• *Inbox Only* — \`Inbox only\``;
             try {
                 const modeImage = await getMenuImage();
+                // Dnuz Button.setImage() stores the URL verbatim (no
+                // upload), so the Buffer must be uploaded first — see
+                // lib/dnuz-compat.js prepareButtonImage().
+                const modeHeader = await prepareButtonImage(sock, modeImage);
                 const modeButtons = new Button(sock)
                     .setBody(cardBody)
                     .setFooter('▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱')
-                    .setImage(modeImage)
-                    .addReply('🌍 Public', `${prefix}mode both`)
-                    .addReply('🔒 Private', `${prefix}mode self`)
-                    .addReply('👥 Groups Only', `${prefix}mode group`)
-                    .addReply('📥 Inbox Only', `${prefix}mode inbox`);
+                    .setImage(modeHeader.url, modeHeader)
+                    .reply('🌍 Public', `${prefix}mode both`)
+                    .reply('🔒 Private', `${prefix}mode self`)
+                    .reply('👥 Groups Only', `${prefix}mode group`)
+                    .reply('📥 Inbox Only', `${prefix}mode inbox`);
                 await sendButton(modeButtons, jid, m);
                 console.log('[MODE] Mode picker buttons sent');
             } catch (e) {
@@ -1810,12 +1818,11 @@ async function start() {
         mediaCache,
         userDevicesCache,
         getMessage: async (key) => getCachedMessage(key?.id)?.message || getCachedStatus(key?.id)?.message,
-        // SPEED (ultra-low-latency): the library's preset disables the
-        // background work that queues sends behind it — init queries,
-        // high-quality link previews, presence bursts — so a command's
-        // reply goes out immediately instead of waiting behind a startup
-        // sync. `syncFullHistory` is TRUE on purpose (it overrides the
-        // preset's false): the Status feature NEEDS the contacts list.
+        // SPEED: Dnuz performanceMode 'high' is the latency-focused
+        // preset (aggressive caching/coalescing, enlarged signal cache).
+        // There is NO 'ultra-low-latency' mode in Dnuz ('balanced' |
+        // 'high' | 'low-memory' | 'nano' only). `syncFullHistory` is
+        // TRUE on purpose: the Status feature NEEDS the contacts list.
         // With syncFullHistory false, WhatsApp never sends the full
         // history, `sock.contacts` stays empty, the status audience is
         // PN-only, and the server 479s the status (Dec 18). Full sync
@@ -1823,51 +1830,51 @@ async function start() {
         // and contacts arrive with their LID mappings — the shape the
         // status audience needs. The bot still only acts on NEW incoming
         // messages; it never reads back old history.
-        // `emitOwnEvents: true` is kept explicitly: the preset would
-        // turn it off, but the message cache / antidelete relies on
-        // seeing the bot's own sent messages.
-        performanceMode: 'ultra-low-latency',
-        // BUGFIX (circuitBreaker): the Supun library wraps the socket
-        // with baileys-antiban by default, and that wrapper's sendMessage
-        // reads `options.circuitBreaker` WITHOUT defaulting `options` —
-        // so any sendMessage call without a 3rd argument throws
-        // "Cannot read properties of undefined (reading 'circuitBreaker')".
-        // That broke every unquoted send (ping, voice notes, text
-        // replies) once reply.js started sending unquoted for fromMe
-        // messages. The antiban wrapper is optional; v1 never had it.
-        // Disable it — the bot has its own dispatch/rate handling.
-        antiban: false,
+        // `emitOwnEvents: true` is kept explicitly: the message cache /
+        // antidelete relies on seeing the bot's own sent messages.
+        performanceMode: 'high',
+        // Dnuz has NO antiban wrapper and NO `antiban` option at all —
+        // the previous engine's baileys-antiban wrapper (whose sendMessage read
+        // `options.circuitBreaker` without defaulting `options`, breaking
+        // every 2-arg send) does not exist here. Nothing to disable; the
+        // bot has its own dispatch/rate handling. lib/reply.js still
+        // passes an explicit {} as the 3rd sendMessage argument.
         emitOwnEvents: true,
-        autoReconnect: true,
-        reconnectInitialDelayMs: 1000,
-        reconnectMaxDelayMs: 30000,
-        maxReconnectAttempts: Infinity,
+        // Dnuz has NO internal auto-reconnect (no autoReconnect /
+        // reconnectInitialDelayMs / reconnectMaxDelayMs /
+        // maxReconnectAttempts options): end() destroys the socket and
+        // emits connection 'close' once. index.js restarts via start()
+        // on the reconnect-policy backoff for every non-terminal close
+        // (see the connection.update 'close' handler below).
         // Status auto seen/react are NOT done by the library here — the
-        // library captures these options once at socket creation and they
-        // cannot be toggled at runtime (Socket/index.js ~192-213). The
-        // bot's own hook (plugins/status.js, registerStatusAutoHook) owns
-        // auto-seen/react now, so `.sautoseen` / `.sautoreact` are real
-        // toggles. Leave these OFF or every status is seen/reacted twice.
-        statusAutoSeen: false,
-        statusAutoReact: false,
-        viewOnceCache: true,
-        // Browser identity — EXPLICIT Android tuple, NOT the library's
-        // autoAndroidIdentity resolver. The resolver's androidPhone
-        // helper builds ['Chrome', 'Android', '15'], which puts 'Chrome'
-        // in the OS slot (validate-connection.js: `os: browser[0]`) — so
-        // WhatsApp sees a web browser, not a phone, and WITHHOLDS
-        // view-once media (AntiVV/.vv then have nothing to capture).
-        // This tuple ['Android', 'Chrome', '11'] puts 'Android' in the
-        // OS slot — the same tuple that made view-once work on Kurosaki.
-        // It overrides resolveAutoAndroidBrowser entirely. Caveat: a
-        // FRESH pair (QR/code) is rejected under an Android identity,
-        // so if a session ever needs re-pairing, temporarily revert to
-        // `browser: Browsers.macOS('Chrome')` (or drop this line and let
-        // autoAndroidIdentity pair as macOS, then reconnect as Android).
+        // library captures the option once at socket creation and it
+        // cannot be toggled at runtime. The bot's own hook
+        // (plugins/status.js, registerStatusAutoHook) owns auto-seen/
+        // react now, so `.sautoseen` / `.sautoreact` are real toggles.
+        // Leave this OFF or every status is seen/reacted twice. (Dnuz
+        // name for the old statusAutoSeen/statusAutoReact pair is the
+        // single `autoStatus` option.)
+        autoStatus: false,
+        // Dnuz name for the old viewOnceCache option (default true
+        // except in 'nano' mode); kept explicit so quoted view-once
+        // replies can still be decrypted.
+        cacheViewOnce: true,
+        // Browser identity — EXPLICIT Android tuple. ['Chrome',
+        // 'Android', '15'] puts 'Chrome' in the OS slot, so WhatsApp
+        // sees a web browser, not a phone, and WITHHOLDS view-once
+        // media (AntiVV/.vv then have nothing to capture). This tuple
+        // ['Android', 'Chrome', '11'] puts 'Android' in the OS slot —
+        // the same tuple that made view-once work on Kurosaki.
+        // `androidLogin: true` is Dnuz's equivalent of the old
+        // autoAndroidIdentity: it logs in as an Android phone device
+        // (without affecting pairing) so WhatsApp delivers view-once
+        // media keys. Caveat: a FRESH pair (QR/code) is rejected under
+        // an Android identity, so if a session ever needs re-pairing,
+        // temporarily revert to `browser: Browsers.macOS('Chrome')`.
         // The bot's sessions are Mega secrets (already registered), so
         // pairing is not used in production.
         browser: ['Android', 'Chrome', '11'],
-        autoAndroidIdentity: true,
+        androidLogin: true,
         keepAliveIntervalMs: 15000,
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000,
@@ -2048,15 +2055,16 @@ async function start() {
             });
         }, 60000);
     };
-    sock.ev.on('connection.update', async ({ connection, lastDisconnect, reconnectFailed, isReconnecting, reconnectAttempt, reconnectDelayMs }) => {
+    sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         // Ignore late events from a socket replaced during reconnect.
         if (ACTIVE_SOCKET !== sock || generation !== socketGeneration) return;
-        if (connection === 'connecting' && isReconnecting) {
-            // Library auto-reconnect in progress (same proxy socket,
-            // internal backoff) — nothing for index.js to do but wait
-            // for 'open'.
-            console.log(`${SESSION_LABEL} 🔁 Library auto-reconnect attempt ${reconnectAttempt ?? '?'} in ${reconnectDelayMs != null ? Math.ceil(reconnectDelayMs / 1000) + 's' : '…'}`);
-            console.log('BOT_STATE=reconnecting');
+        if (connection === 'connecting') {
+            // Dnuz emits 'connecting' once per socket creation (it never
+            // emits isReconnecting / reconnectAttempt / reconnectDelayMs,
+            // and it has no internal auto-reconnect). Nothing to do but
+            // wait for 'open'; restarts are scheduled in the 'close'
+            // handler below via start().
+            console.log(`${SESSION_LABEL} 🔌 Connecting to WhatsApp…`);
             return;
         }
         if (connection === 'open') {
@@ -2221,32 +2229,23 @@ async function start() {
                 }
             }
             starting = false;
-            // Reconnectable socket (autoReconnect: true): transient
-            // closes are re-dialled INSIDE the library with its own
-            // backoff (reconnectInitialDelayMs 1s, doubling to
-            // reconnectMaxDelayMs 30s, unlimited attempts) under the
-            // SAME proxy socket, and the next 'open' re-runs VoIP setup
-            // (voipReady was reset above). Creating a second socket
-            // here via start() would race the library's replacement
-            // socket and cause a 401 stream conflict — so do NOT
-            // schedule start() for a transient close.
-            if (reconnectFailed) {
-                // Library exhausted its attempts (impossible with
-                // maxReconnectAttempts: Infinity — this is only a
-                // safety net if the cap is ever lowered). Fall back to
-                // index.js's own reconnect-policy backoff.
-                if (!reconnectTimer) {
-                    reconnectAttempts++;
-                    const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
-                    console.log(`${SESSION_LABEL} 🔁 Library reconnect exhausted; reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
-                    reconnectTimer = setTimeout(() => {
-                        reconnectTimer = null;
-                        start().catch(e => { starting = false; console.log('Restart error:', e.message); });
-                    }, delay);
-                }
-                return;
+            // RECONNECT (Dnuz): the library does NOT auto-reconnect —
+            // end() destroys the socket, so a transient close leaves
+            // the bot dead unless index.js restarts it. Every
+            // non-terminal close below schedules start() on the
+            // reconnect-policy backoff (10s base, 180s cap). Creating
+            // the new socket here would race nothing: the old socket
+            // is already destroyed, and the generation guard above
+            // ignores its late events.
+            if (!reconnectTimer) {
+                reconnectAttempts++;
+                const delay = getReconnectDelay(reconnectAttempts, 10000, 180000);
+                console.log(`${SESSION_LABEL} 🔁 Reconnect scheduled in ${Math.ceil(delay / 1000)}s (attempt ${reconnectAttempts})`);
+                reconnectTimer = setTimeout(() => {
+                    reconnectTimer = null;
+                    start().catch(e => { starting = false; console.log('Restart error:', e.message); });
+                }, delay);
             }
-            console.log(`${SESSION_LABEL} 🔁 Transient close — library auto-reconnect handling it (same socket, backoff 1s→30s); waiting for 'open'.`);
         }
     });
 }
