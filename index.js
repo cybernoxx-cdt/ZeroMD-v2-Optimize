@@ -109,8 +109,6 @@ const configuredCallLimit = Number(process.env.CALL_LIMIT || config.voip?.maxCon
 // Concurrent call limit: CALL_LIMIT env > config.voip.maxConcurrentCalls (default 1, hard cap 50).
 // Honoured (was hardcoded to 1, ignoring the config key).
 const MAX_CONCURRENT_CALLS = Math.max(1, Math.min(50, configuredCallLimit));
-let lastManualDialAt = 0;
-const MANUAL_DIAL_COOLDOWN_MS = 30000;
 const clean = (n) => String(n).replace(/[^0-9]/g, '');
 const NUMBER = clean(config.number);
 const OWNER_NUMBER_LIST = String(process.env.OWNER_NUMBERS || process.env.OWNER_NUMBER || '').split(/[ ,;]+/).map(clean).filter(Boolean);
@@ -1100,13 +1098,15 @@ async function dialGroup(groupJid, url) {
 }
 
 async function handleDial(sock, m, jid, kind, rawArgs, reply) {
-    const now = Date.now();
-    const remaining = MANUAL_DIAL_COOLDOWN_MS - (now - lastManualDialAt);
-    if (remaining > 0) {
-        await reply(`⏳ Please wait ${Math.ceil(remaining / 1000)}s before starting another outgoing call. This protects the linked session from rapid call signaling.`);
-        return;
-    }
-    lastManualDialAt = now;
+    // Batch 11 (2026-12-20): the 30s outgoing-call cooldown
+    // (MANUAL_DIAL_COOLDOWN_MS / lastManualDialAt) was REMOVED at the
+    // user's explicit order. It armed on EVERY handleDial entry — before
+    // number validation, before the audioUrl check, before any dial — so
+    // a FAILED attempt blocked the next redial with "Please wait 20s"
+    // even though no call was ever placed. There is now no wait between
+    // dials: a failed attempt and a finished call both allow an immediate
+    // redial. (Capacity is still guarded separately: waitForVoipSlot
+    // refuses only while maxConcurrentCalls are actually live.)
     const label = kind === 'video' ? 'Video' : 'Audio';
     const cmd = kind === 'video' ? 'vcall' : 'acall';
     const input = rawArgs.join(' ').trim();
