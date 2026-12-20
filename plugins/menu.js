@@ -65,6 +65,35 @@ function categoryOf(plugin) {
 const clean = value => String(value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
 const safeName = value => clean(value).slice(0, 60) || 'there';
 
+// Greeting name (batch 14): m.pushName is the sender's OWN WhatsApp
+// profile name — it can differ from the name the owner saved in their
+// address book ("Vihaga Dhilhan" vs the contact "Dila Mc Dhilshan").
+// The bot's synced contact store (sock.contacts, a Map keyed by JID,
+// fed by contacts.upsert / messaging-history.set) carries the saved
+// contact `name` when WhatsApp synced it — prefer that, then the push
+// name, then the verified business name, then no name at all. Every
+// candidate is an identity of THIS message's sender (participant / PN
+// alternates / chat JID), so a wrong person's name can never leak in.
+export function resolveDisplayName(sock, m, jid) {
+    const candidates = [
+        m?.key?.participant,
+        m?.key?.participantAlt,
+        m?.participant,
+        m?.participantPn,
+        m?.senderPn,
+        m?.key?.remoteJidAlt,
+        jid,
+    ].filter(v => typeof v === 'string' && v);
+    const contacts = sock?.contacts;
+    if (contacts?.get) {
+        for (const id of candidates) {
+            const name = contacts.get(id)?.name;
+            if (typeof name === 'string' && name.trim()) return safeName(name);
+        }
+    }
+    return safeName(m?.pushName || m?.verifiedBizName);
+}
+
 // Same visibility filter as run(): hidden plugins and adult categories never
 // appear in the menu (or in a numeric-reply submenu).
 function visiblePlugins(plugins) {
@@ -241,7 +270,7 @@ export default {
       sections.push({ title: i === 0 ? 'COMMAND CATEGORIES' : 'MORE CATEGORIES', rows: rows.slice(i, i + 10) });
     }
 
-    const displayName = safeName(m?.pushName || m?.verifiedBizName);
+    const displayName = resolveDisplayName(sock, m, jid);
     const caption = [
       '👋 Hello ' + displayName + '!',
       '',
