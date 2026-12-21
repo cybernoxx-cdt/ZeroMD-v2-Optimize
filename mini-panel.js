@@ -95,7 +95,7 @@ async function pair(number,method){
     if(u.connection==='open'){
       p.status='saving';
       try{
-        const linkedNumber=digits(sock.user?.id||sock.user?.jid);
+        const linkedNumber=String(sock.user?.id||sock.user?.jid||'').split(':')[0].replace(/[^0-9]/g,'');
         if(!linkedNumber)throw new Error('WhatsApp did not provide the linked account number.');
         if(method==='code'&&linkedNumber!==number)throw new Error('The linked account does not match the requested phone number.');
         number=linkedNumber;p.number=linkedNumber;
@@ -146,6 +146,7 @@ function refresh(){api('/api/sessions').then(function(j){if(!j.sessions.length){
 app.get('/',(q,s)=>s.type('html').send(html));
 app.use((e,q,s,n)=>{console.error('Panel error:',e.message);s.status(500).json({error:'Internal panel error'});});
 await mongoose.connect(URI,{serverSelectionTimeoutMS:15000});
+await db().createIndex({number:1},{unique:true});
 fs.mkdirSync(pairRoot,{recursive:true});fs.mkdirSync(workerRoot,{recursive:true});
 await restoreAll();
 const server=app.listen(PORT,'0.0.0.0',()=>console.log('ZERO MD MINI dashboard listening on '+PORT));
