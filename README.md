@@ -1,11 +1,17 @@
 # ZERO MD MINI — powered by ZERO MD V2
 
-ZERO MD MINI is the multi-number edition of the ZERO MD V2 WhatsApp bot. It keeps the V2 command, plugin, media and VoIP engine, and adds a web dashboard with two independent linking methods:
+ZERO MD MINI is a public, passwordless multi-user edition of the ZERO MD V2 WhatsApp bot. Anyone can open the panel and link their own WhatsApp account. It keeps the V2 command, plugin, media and VoIP engine, and adds a web dashboard with two independent linking methods:
 
 - **Pairing Code** — enter a WhatsApp number with its country code and link using the code.
 - **QR Pair** — generate a QR code and scan it from WhatsApp Linked Devices.
 
-Each linked number runs in an isolated V2 worker. Full Baileys auth state (credentials and Signal keys) is encrypted and persisted in MongoDB so linked mini bots can be restored after a Heroku dyno restart.
+Each linked number runs in an isolated V2 worker. Full Baileys auth state (credentials and Signal keys) is encrypted and persisted in MongoDB so linked mini bots can be restored after a Heroku dyno restart. The panel does not require a shared password; a private browser client ID scopes each visitor's session list and remove actions.
+
+## Public panel
+
+- No panel password or login is required. Anyone with the Heroku URL can link a WhatsApp account.
+- A visitor's browser stores a random client ID; session listing and removal are scoped to that ID.
+- Pairing endpoints have per-IP request limits and each browser can have up to three active pairing attempts.
 
 ## Deploy to Heroku
 
@@ -17,7 +23,7 @@ Each linked number runs in an isolated V2 worker. Full Baileys auth state (crede
 |---|---:|---|
 | `MONGODB_URI` | Yes | MongoDB Atlas connection string |
 | `SESSION_ENCRYPTION_KEY` | No | Optional override; generated and persisted automatically when omitted |
-| `PANEL_PASSWORD` | Yes | Strong dashboard password (at least 12 characters) |
+
 | `OWNER_NUMBER` | Recommended | Owner WhatsApp number, digits only |
 | `OWNER_NUMBERS` | Optional | Additional owner numbers, comma-separated |
 | `PREFIX` | Optional | Command prefix; defaults to `.` |
@@ -45,8 +51,8 @@ heroku ps:scale web=1 -a YOUR_APP_NAME
 
 ## Security
 
-- Keep `MONGODB_URI`, `SESSION_ENCRYPTION_KEY`, and `PANEL_PASSWORD` private.
-- The dashboard API requires a bearer token derived from the panel password.
+- Keep `MONGODB_URI` and any manually supplied `SESSION_ENCRYPTION_KEY` private.
+- The public panel uses a random browser client ID to scope each visitor's sessions; do not clear browser storage if you want the same session list on that device.
 - Use HTTPS when opening the dashboard (Heroku provides HTTPS).
 - Do not expose the dashboard password or session exports in logs, screenshots, or public repositories.
 
