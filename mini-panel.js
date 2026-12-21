@@ -52,13 +52,13 @@ function startWorker(number,files,restored=false) {
   const consume=(chunk,isError)=>{
     const key=isError?'err':'out';
     let data=(key==='err'?errBuffer:outBuffer)+chunk.toString();
-    const lines=data.split(/\\r?\\n/);data=lines.pop()||'';
+    const lines=data.split(/\r?\n/);data=lines.pop()||'';
     if(key==='err')errBuffer=data;else outBuffer=data;
     for(const line of lines){
-      if(line.includes('BOT_STATE=whatsapp_connected')||/\\bConnected:/i.test(line))states.set(number,'connected');
+      if(line.includes('BOT_STATE=whatsapp_connected')||/\bConnected:/i.test(line))states.set(number,'connected');
       if(line.includes('BOT_STATE=online')||/VoIP listening/i.test(line))states.set(number,'online');
       if(line.includes('BOT_STATE=reconnecting'))states.set(number,'reconnecting');
-      (isError?process.stderr:process.stdout).write('[MINI +' + number + '] ' + line + '\\n');
+      (isError?process.stderr:process.stdout).write('[MINI +' + number + '] ' + line + '\n');
     }
   };
   child.stdout.on('data',chunk=>consume(chunk,false));
