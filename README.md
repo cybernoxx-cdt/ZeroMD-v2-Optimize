@@ -24,8 +24,7 @@ Each linked number runs in an isolated V2 worker. Full Baileys auth state (crede
 | `MONGODB_URI` | Yes | MongoDB Atlas connection string |
 | `SESSION_ENCRYPTION_KEY` | No | Optional override; generated and persisted automatically when omitted |
 
-| `OWNER_NUMBER` | Recommended | Owner WhatsApp number, digits only |
-| `OWNER_NUMBERS` | Optional | Additional owner numbers, comma-separated |
+| `OWNER_NUMBER` | Recommended | Main owner WhatsApp number, digits only; only this number can use `.addowner` and `.delowner` |
 | `PREFIX` | Optional | Command prefix; defaults to `.` |
 | `PORT` | No | Supplied automatically by Heroku |
 
@@ -37,13 +36,13 @@ The panel automatically generates a random 32-byte session encryption key on fir
 heroku ps:scale web=1 -a YOUR_APP_NAME
 ```
 
-5. Open the Heroku app URL and enter the `PANEL_PASSWORD`.
+5. Open the Heroku app URL. No panel password or login is needed.
 6. Choose **Pairing Code** or **QR Pair**, connect a WhatsApp account, and wait for the dashboard to report that it is connected.
 
 ## Session management
 
 - Every connected WhatsApp number runs as its own isolated `index.js` V2 worker.
-- Session credentials and key files are encrypted with `SESSION_ENCRYPTION_KEY` before being stored in the `zero_md_mini_sessions` MongoDB collection.
+- Session credentials and key files are encrypted with the automatically generated session key before being stored in the `zero_md_mini_sessions` MongoDB collection.
 - At startup, the panel restores saved sessions from MongoDB and starts their workers.
 - A worker that exits unexpectedly is restarted. A terminal WhatsApp authentication failure (exit code 78) is shown as logged out and requires a fresh link.
 - Use the dashboard's **Remove** action to stop a worker and delete its saved mini-session record. This does not remotely unlink the device from WhatsApp; unlink it separately in WhatsApp Linked Devices if required.
