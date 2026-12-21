@@ -25,7 +25,7 @@ export default {
     // A short pairing-code fragment such as "shavi&" is NOT a session.
     sessionId: process.env.SESSION_ID || process.env.SESSION_ID_1 || '',
 
-    owners: process.env.OWNER_NUMBER ? [process.env.OWNER_NUMBER] : ['94707085822'],
+    owners: process.env.OWNER_NUMBER ? [process.env.OWNER_NUMBER] : [],
     port: process.env.PORT || 8000,
     prefix: process.env.PREFIX || '.',
 
