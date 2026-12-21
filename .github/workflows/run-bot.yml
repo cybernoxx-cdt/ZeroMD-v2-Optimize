@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: whatsapp-bot-main
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
