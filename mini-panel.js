@@ -21,8 +21,8 @@ const workerRoot = path.join(root, 'runtime/mini-workers');
 let stopping = false;
 const logger = { level:'silent', trace(){},debug(){},info(){},warn(){},error(){},fatal(){},child(){return this;} };
 
-if (!URI || !process.env.SESSION_ENCRYPTION_KEY) {
-  console.error('ZERO MD MINI requires MONGODB_URI and SESSION_ENCRYPTION_KEY (base64 32-byte key).');
+if (!URI) {
+  console.error('ZERO MD MINI requires MONGODB_URI.');
   process.exit(1);
 }
 if (!PASSWORD || PASSWORD.length < 12) console.warn('Set PANEL_PASSWORD (minimum 12 characters) to unlock pairing APIs.');
@@ -32,6 +32,35 @@ const equal = (a,b) => { const x=Buffer.from(String(a||'')), y=Buffer.from(Strin
 const token = () => crypto.createHmac('sha256',PASSWORD).update('ZERO_MD_MINI_PANEL').digest('hex');
 const allowed = req => !!PASSWORD && String(req.headers.authorization||'').startsWith('Bearer ') && equal(String(req.headers.authorization).slice(7),token());
 const db = () => mongoose.connection.db.collection(collectionName);
+const settings = () => mongoose.connection.db.collection('zero_md_mini_settings');
+
+// Generate the session key once. It is wrapped with a key derived from the
+// private MongoDB URI, so the raw session key is never stored beside sessions.
+async function ensureSessionEncryptionKey() {
+  if (process.env.SESSION_ENCRYPTION_KEY) {
+    const supplied = Buffer.from(process.env.SESSION_ENCRYPTION_KEY, 'base64');
+    if (supplied.length !== 32) throw new Error('SESSION_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+    return;
+  }
+  const wrapKey = crypto.scryptSync(URI, 'ZERO_MD_MINI_SESSION_KEY_WRAP_V1', 32);
+  let record = await settings().findOne({ _id: 'session-encryption-key-v1' });
+  if (!record) {
+    const rawKey = crypto.randomBytes(32);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', wrapKey, iv);
+    const encrypted = Buffer.concat([cipher.update(rawKey), cipher.final()]);
+    const candidate = { _id: 'session-encryption-key-v1', iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: encrypted.toString('base64'), createdAt: new Date() };
+    try { await settings().insertOne(candidate); } catch (e) { if (e.code !== 11000) throw e; }
+    record = await settings().findOne({ _id: 'session-encryption-key-v1' });
+  }
+  if (!record?.iv || !record?.tag || !record?.data) throw new Error('Stored ZERO MD MINI encryption key record is invalid.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', wrapKey, Buffer.from(record.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(record.tag, 'base64'));
+  const rawKey = Buffer.concat([decipher.update(Buffer.from(record.data, 'base64')), decipher.final()]);
+  if (rawKey.length !== 32) throw new Error('Stored ZERO MD MINI encryption key has an invalid length.');
+  process.env.SESSION_ENCRYPTION_KEY = rawKey.toString('base64');
+  console.log('ZERO MD MINI session encryption key initialized automatically.');
+}
 function readFiles(dir) { const o={}; for(const f of fs.readdirSync(dir)){if(f.endsWith('.json'))o[f]=fs.readFileSync(path.join(dir,f),'utf8');} return o; }
 async function persist(number,dir,extra={}) {
   const files=readFiles(dir); if(!files['creds.json']) throw new Error('Auth credentials are not ready');
@@ -146,6 +175,7 @@ function refresh(){api('/api/sessions').then(function(j){if(!j.sessions.length){
 app.get('/',(q,s)=>s.type('html').send(html));
 app.use((e,q,s,n)=>{console.error('Panel error:',e.message);s.status(500).json({error:'Internal panel error'});});
 await mongoose.connect(URI,{serverSelectionTimeoutMS:15000});
+await ensureSessionEncryptionKey();
 await db().createIndex({number:1},{unique:true});
 fs.mkdirSync(pairRoot,{recursive:true});fs.mkdirSync(workerRoot,{recursive:true});
 await restoreAll();
