@@ -130,7 +130,7 @@ function ownerManagePlugin(name, action, desc) {
         async run(ctx) {
             // Only the configured OWNER_NUMBER / main owner may manage owners.
             // Extra owners are intentionally not allowed to delegate access.
-            if (!ctx.isMainOwner) return;
+            if (!ctx.isMainOwner) return ctx.reply(errBox('MAIN OWNER ONLY', ['Only the configured OWNER_NUMBER can add or remove owners.'], ctx.config));
             const num = canonicalNumber(targetNumber(ctx));
             if (!num) {
                 return ctx.reply(errBox('NO NUMBER', [`Usage: ${ctx.prefix}${name} <number> (or mention / reply).`], ctx.config));
