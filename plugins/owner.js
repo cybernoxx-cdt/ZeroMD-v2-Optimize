@@ -6,11 +6,8 @@ import {
     canonicalNumber,
 } from '../lib/owners.js';
 // .owner — owner contact plus advanced native-flow actions.
-// .addowner / .delowner — extra-owner management (V1 rule: ANY owner
-// can add/del owners). Extra owners are saved in MongoDB (lib/owners.js)
-// and get the same powers as the main owner — including managing owners,
-// exactly like v1. Only non-owners are dropped (silently, by the
-// dispatcher's ownerOnly gate + the isOwner check below). The main owner
+// .addowner / .delowner are restricted to the configured MAIN owner number.
+// Extra owners may use owner-only bot features, but cannot grant or revoke ownership. The main owner
 // number itself can never be deleted. Bot numbers can never be owners.
 
 const digits = (v) => String(v || '').replace(/[^0-9]/g, '');
@@ -131,11 +128,9 @@ function ownerManagePlugin(name, action, desc) {
         noStickerReaction: true,
 
         async run(ctx) {
-            // Any owner may manage owners (V1 rule). The dispatcher
-            // already gates ownerOnly commands, so a non-owner never
-            // reaches here; the isOwner check below is a belt-and-braces
-            // guard.
-            if (!ctx.isOwner) return;
+            // Only the configured OWNER_NUMBER / main owner may manage owners.
+            // Extra owners are intentionally not allowed to delegate access.
+            if (!ctx.isMainOwner) return;
             const num = canonicalNumber(targetNumber(ctx));
             if (!num) {
                 return ctx.reply(errBox('NO NUMBER', [`Usage: ${ctx.prefix}${name} <number> (or mention / reply).`], ctx.config));
