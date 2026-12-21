@@ -68,7 +68,7 @@ function startWorker(number,files,restored=false) {
   const dir=path.join(workerRoot,number);fs.mkdirSync(dir,{recursive:true});
   const child=spawn(process.execPath,['index.js'],{cwd:root,stdio:['ignore','pipe','pipe'],env:{
     ...process.env,SESSION_ID:encodeFiles(files),SESSION_DIR:dir,SESSION_KEY:'zero-mini-'+number,
-    BOT_NUMBER:number,OWNER_NUMBERS:[process.env.OWNER_NUMBER||'',process.env.OWNER_NUMBERS||''].join(','),
+    BOT_NUMBER:number,OWNER_NUMBERS:process.env.OWNER_NUMBER||'',
     SESSION_INDEX:'MINI-'+number,DISABLE_SERVER:'true',GITHUB_ACTIONS:''
   }});
   workers.set(number,child);states.set(number,restored?'restoring':'starting');
