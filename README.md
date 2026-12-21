@@ -16,20 +16,14 @@ Each linked number runs in an isolated V2 worker. Full Baileys auth state (crede
 | Config Var | Required | Description |
 |---|---:|---|
 | `MONGODB_URI` | Yes | MongoDB Atlas connection string |
-| `SESSION_ENCRYPTION_KEY` | Yes | Base64-encoded 32-byte key used to encrypt WhatsApp auth state |
+| `SESSION_ENCRYPTION_KEY` | No | Optional override; generated and persisted automatically when omitted |
 | `PANEL_PASSWORD` | Yes | Strong dashboard password (at least 12 characters) |
 | `OWNER_NUMBER` | Recommended | Owner WhatsApp number, digits only |
 | `OWNER_NUMBERS` | Optional | Additional owner numbers, comma-separated |
 | `PREFIX` | Optional | Command prefix; defaults to `.` |
 | `PORT` | No | Supplied automatically by Heroku |
 
-Generate an encryption key locally with:
-
-```bash
-openssl rand -base64 32
-```
-
-Use the output as the value of `SESSION_ENCRYPTION_KEY`. Do not commit it or share it. If this key is lost, encrypted mini-session records cannot be decrypted.
+The panel automatically generates a random 32-byte session encryption key on first startup and stores only its wrapped (encrypted) form in MongoDB. The wrapping key is derived from your private `MONGODB_URI`. Keep the MongoDB URI private and unchanged; losing or changing it can make existing encrypted mini-session records unavailable. You can still set `SESSION_ENCRYPTION_KEY` manually as an override if you need to manage the key yourself.
 
 4. Deploy the app and scale exactly one web dyno:
 
