@@ -1,58 +1,65 @@
-# Zero MD v2 — Optimized
+# ZERO MD MINI — powered by ZERO MD V2
 
-Zero MD is a WhatsApp bot with a VoIP call system, built on `@dnuzi/baileys` 0.1.8 (Dnuz).
+ZERO MD MINI is the multi-number edition of the ZERO MD V2 WhatsApp bot. It keeps the V2 command, plugin, media and VoIP engine, and adds a web dashboard with two independent linking methods:
 
-This is the slimmed v2 build: only the core commands are kept. All media-download,
-games, AI, and adult plugins from v1 were removed.
+- **Pairing Code** — enter a WhatsApp number with its country code and link using the code.
+- **QR Pair** — generate a QR code and scan it from WhatsApp Linked Devices.
 
-## Kept commands
+Each linked number runs in an isolated V2 worker. Full Baileys auth state (credentials and Signal keys) is encrypted and persisted in MongoDB so linked mini bots can be restored after a Heroku dyno restart.
 
-| Command | What it does |
-|---|---|
-| `.menu` | Categorized command menu (also `.help`, `.commands`) |
-| `.alive` | Status card + voice note (also `.online`, `.bot`) |
-| `.ping` | Response-speed check (also `.speed`) |
-| `.owner` | Owner contact card (also `.creator`) |
-| `.pair` | Pairing code via the session-generator site (also `.getpair`, `.clonebot`) |
-| `.link` | Upload replied media and get a public URL (also `.uploadlink`) |
-| `.tourl` | Save replied audio/video as call media; stacks a playlist of up to 5 (also `.callmedia`; `.tourl clear` empties it) |
-| `.check` | Check whether a WhatsApp number is active, banned, or needs the official app (owner-only; also `.bancheck`) |
-| `.antidelete` | Report deleted messages to the bot inbox (also `.antidel`) |
-| `.alwaysoffline` | Always-offline presence, on/off/status (also `.aoffline`, `.offlinemode`) |
-| `.mode` | Switch bot mode: Public / Private / Groups Only / Inbox Only |
-| `.restart` | Graceful restart (also `.reboot`, `.rebootbot`) |
-| `.vcall` | Voice call a number with media (also playlists: several links in one call) |
-| `.acall` | Audio call a number with media (also playlists: several links, or the saved `.tourl` playlist) |
-| `.gcall` | Multi-dial group members (separate 1:1 calls, not a shared group call — Dnuz has no group-call API) |
-| `.call` | Turn incoming-call auto-answer on/off/status |
-| `.call-menu` | Call system menu (inline command) |
-| `.c-ping` | Call-system ping (inline command) |
-| `.call-mute` | Mute/unmute the mic on the active call (owner-only) |
-| `.call-silence` | Silence/resume media playback on the active call (owner-only) |
-| `.call-react` | Send an emoji reaction on the active call (owner-only) |
-| `.call-video` | Upgrade the active audio call to video (owner-only) |
+## Deploy to Heroku
 
-## Setup
+1. Create a Heroku app and connect this repository. Select the `main` branch for deployment.
+2. Choose the **Node.js** buildpack. The included `Procfile` starts the dashboard with `npm start`.
+3. Add these Config Vars before deploying:
 
-1. Fork / clone this repo and add these **GitHub Secrets**:
-   - `SESSION_ID` … `SESSION_ID_10` — one WhatsApp session export per slot
-     (slot 1 = `SESSION_ID`, slots 2–11 = `SESSION_ID_1` … `SESSION_ID_10`).
-   - `MONGODB_URI` — MongoDB Atlas connection string (settings, modes, sessions).
-   - `OWNER_NUMBER` — owner WhatsApp number, digits only.
-2. Push to `main`. The GitHub Actions workflow starts the bot (`node multi-session.js`).
-3. A new session must be added as a GitHub secret; pairing alone does not start one.
+| Config Var | Required | Description |
+|---|---:|---|
+| `MONGODB_URI` | Yes | MongoDB Atlas connection string |
+| `SESSION_ENCRYPTION_KEY` | Yes | Base64-encoded 32-byte key used to encrypt WhatsApp auth state |
+| `PANEL_PASSWORD` | Yes | Strong dashboard password (at least 12 characters) |
+| `OWNER_NUMBER` | Recommended | Owner WhatsApp number, digits only |
+| `OWNER_NUMBERS` | Optional | Additional owner numbers, comma-separated |
+| `PREFIX` | Optional | Command prefix; defaults to `.` |
+| `PORT` | No | Supplied automatically by Heroku |
 
-## Multi-session
+Generate an encryption key locally with:
 
-Up to 11 sessions run as separate workers (`SESSION_ID` = slot 1,
-`SESSION_ID_1` = slot 2, …, `SESSION_ID_10` = slot 11). Each worker gets its
-own session directory and `SESSION_KEY` (`god-voip-md-<n>`), so MongoDB
-settings never collide. A worker that exits with code 78 is terminal
-(logged out / revoked); other exits are restarted with backoff.
+```bash
+openssl rand -base64 32
+```
 
-## Notes
+Use the output as the value of `SESSION_ENCRYPTION_KEY`. Do not commit it or share it. If this key is lost, encrypted mini-session records cannot be decrypted.
 
-- Baileys: `@dnuzi/baileys` 0.1.8 (Dnuz).
-- Self mode is the default: only the owner number can run commands, and
-  non-owners get no reply at all.
-- All bot messages are in English. Branding is Zero MD only.
+4. Deploy the app and scale exactly one web dyno:
+
+```bash
+heroku ps:scale web=1 -a YOUR_APP_NAME
+```
+
+5. Open the Heroku app URL and enter the `PANEL_PASSWORD`.
+6. Choose **Pairing Code** or **QR Pair**, connect a WhatsApp account, and wait for the dashboard to report that it is connected.
+
+## Session management
+
+- Every connected WhatsApp number runs as its own isolated `index.js` V2 worker.
+- Session credentials and key files are encrypted with `SESSION_ENCRYPTION_KEY` before being stored in the `zero_md_mini_sessions` MongoDB collection.
+- At startup, the panel restores saved sessions from MongoDB and starts their workers.
+- A worker that exits unexpectedly is restarted. A terminal WhatsApp authentication failure (exit code 78) is shown as logged out and requires a fresh link.
+- Use the dashboard's **Remove** action to stop a worker and delete its saved mini-session record. This does not remotely unlink the device from WhatsApp; unlink it separately in WhatsApp Linked Devices if required.
+- Keep one Heroku web dyno for this app. Running multiple dynos would create duplicate WhatsApp sockets for the same saved sessions.
+
+## Security
+
+- Keep `MONGODB_URI`, `SESSION_ENCRYPTION_KEY`, and `PANEL_PASSWORD` private.
+- The dashboard API requires a bearer token derived from the panel password.
+- Use HTTPS when opening the dashboard (Heroku provides HTTPS).
+- Do not expose the dashboard password or session exports in logs, screenshots, or public repositories.
+
+## V2 bot engine
+
+The original ZERO MD V2 command and plugin engine remains in `index.js`; the mini dashboard starts one isolated worker per linked number. Existing V2 commands, including menu, alive, ping, owner, media/link tools, status utilities and VoIP commands, continue to be provided by that engine.
+
+## GitHub Actions
+
+The `ZERO MD MINI CI` workflow validates JavaScript syntax and the Heroku entrypoint on pushes to `main`. It does not start a second WhatsApp runner, avoiding duplicate sessions alongside Heroku.
