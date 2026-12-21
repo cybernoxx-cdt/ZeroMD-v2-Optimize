@@ -4,12 +4,12 @@
 // ============================================================
 
 export default {
-    botName: '𝗭𝖾𝗋𝗈 𝗠𝖣',
-    version: '2.0.0',
+    botName: 'ZERO MD MINI',
+    version: '2.1.0',
     ownerName: 'Shavendra Dampriya',
     developerName: 'Shavendra Dampriya',
     ownerUrl: '',
-    repoUrl: 'https://github.com/cybernoxx-cdt/ZeroMD-v1',
+    repoUrl: 'https://github.com/cybernoxx-cdt/ZeroMD-v2-Optimize',
     connectMode: 'pairing',
 
     // WhatsApp number in international format, digits only.
@@ -60,7 +60,7 @@ export default {
     texts: {
         fail: '⚠️ Call media playback failed. Check the media URL and FFmpeg/ffprobe logs.',
         ownerOnly: '🔒 Owner only.',
-        footer: '> ▰▱ 𝗭𝖾𝗋𝗈 𝗠𝖣 ▰▱',
+        footer: '> ▰▱ ZERO MD MINI ▰▱',
     },
 
     voip: {
