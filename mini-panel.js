@@ -59,7 +59,7 @@ async function ensureSessionEncryptionKey() {
 function readFiles(dir) { const o={}; for(const f of fs.readdirSync(dir)){if(f.endsWith('.json'))o[f]=fs.readFileSync(path.join(dir,f),'utf8');} return o; }
 async function persist(number,dir,extra={}) {
   const files=readFiles(dir); if(!files['creds.json']) throw new Error('Auth credentials are not ready');
-  await db().updateOne({number},{$set:{number,ownerId:extra.ownerId||null,auth:encryptSessionData(files),updatedAt:new Date(),...extra}},{upsert:true});
+  await db().updateOne({number},{$set:{number,auth:encryptSessionData(files),updatedAt:new Date(),...extra}},{upsert:true});
   return files;
 }
 const encodeFiles = files => Buffer.from(JSON.stringify(files),'utf8').toString('base64');
