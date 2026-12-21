@@ -649,6 +649,16 @@ async function saveSession() {
             { $set: { data: stored, src: CURRENT_SRC, updatedAt: new Date() } },
             { upsert: true, setDefaultsOnInsert: true }
         );
+        // ZERO MD MINI workers also refresh the panel's durable session record.
+        // Heroku's filesystem is ephemeral, so the panel must restore the latest
+        // Signal/app-state keys, not only the original pairing snapshot.
+        if (String(process.env.SESSION_INDEX || '').startsWith('MINI-') && OWN_NUMBER) {
+            await mongoose.connection.db.collection('zero_md_mini_sessions').updateOne(
+                { number: OWN_NUMBER },
+                { $set: { number: OWN_NUMBER, auth: stored, updatedAt: new Date(), lastSeenAt: new Date() } },
+                { upsert: true }
+            );
+        }
         lastSavedDigest = digest;
         lastSaveAt = Date.now();
         if (Date.now() - lastSaveLogAt >= 600000) {
