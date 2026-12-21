@@ -78,6 +78,10 @@ async function pair(number,method){
     if(u.connection==='open'){
       p.status='saving';
       try{
+        const linkedNumber=digits(sock.user?.id||sock.user?.jid);
+        if(!linkedNumber)throw new Error('WhatsApp did not provide the linked account number.');
+        if(method==='code'&&linkedNumber!==number)throw new Error('The linked account does not match the requested phone number.');
+        number=linkedNumber;p.number=linkedNumber;
         await auth.saveCreds();await queue;
         const files=await persist(number,dir,{linkedAt:new Date()});
         p.status='connected';p.handed=true;clearTimeout(persistTimer);
@@ -99,6 +103,7 @@ app.get('/api/sessions',async(q,s)=>{try{const docs=await db().find({},{projecti
 app.post('/api/pair',async(q,s)=>{
   const number=digits(q.body?.number),method=q.body?.method;
   if(number.length<8||number.length>15)return s.status(400).json({error:'Enter a valid WhatsApp number with country code.'});
+  if(Array.from(pending.values()).some(p=>p.number===number))return s.status(409).json({error:'A pairing request for this number is already pending.'});
   if(!['code','qr'].includes(method))return s.status(400).json({error:'Select Pairing Code or QR.'});
   if(pending.size>=5)return s.status(429).json({error:'Pending pairing limit reached.'});
   if(workers.has(number))return s.status(409).json({error:'This number is already running.'});
