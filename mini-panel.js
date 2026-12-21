@@ -42,12 +42,27 @@ const encodeFiles = files => Buffer.from(JSON.stringify(files),'utf8').toString(
 function startWorker(number,files,restored=false) {
   const old=workers.get(number); if(old && old.exitCode===null && old.signalCode===null)return;
   const dir=path.join(workerRoot,number);fs.mkdirSync(dir,{recursive:true});
-  const child=spawn(process.execPath,['index.js'],{cwd:root,stdio:'inherit',env:{
+  const child=spawn(process.execPath,['index.js'],{cwd:root,stdio:['ignore','pipe','pipe'],env:{
     ...process.env,SESSION_ID:encodeFiles(files),SESSION_DIR:dir,SESSION_KEY:'zero-mini-'+number,
     BOT_NUMBER:number,OWNER_NUMBERS:[process.env.OWNER_NUMBER||'',process.env.OWNER_NUMBERS||''].join(','),
     SESSION_INDEX:'MINI-'+number,DISABLE_SERVER:'true',GITHUB_ACTIONS:''
   }});
   workers.set(number,child);states.set(number,restored?'restoring':'starting');
+  let outBuffer='',errBuffer='';
+  const consume=(chunk,isError)=>{
+    const key=isError?'err':'out';
+    let data=(key==='err'?errBuffer:outBuffer)+chunk.toString();
+    const lines=data.split(/\\r?\\n/);data=lines.pop()||'';
+    if(key==='err')errBuffer=data;else outBuffer=data;
+    for(const line of lines){
+      if(line.includes('BOT_STATE=whatsapp_connected')||/\\bConnected:/i.test(line))states.set(number,'connected');
+      if(line.includes('BOT_STATE=online')||/VoIP listening/i.test(line))states.set(number,'online');
+      if(line.includes('BOT_STATE=reconnecting'))states.set(number,'reconnecting');
+      (isError?process.stderr:process.stdout).write('[MINI +' + number + '] ' + line + '\\n');
+    }
+  };
+  child.stdout.on('data',chunk=>consume(chunk,false));
+  child.stderr.on('data',chunk=>consume(chunk,true));
   child.once('exit',async(code,signal)=>{
     if(workers.get(number)===child)workers.delete(number);
     if(stopping)return;
