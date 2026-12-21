@@ -14,7 +14,7 @@ const app = express();
 const PORT = Number(process.env.PORT || 8000);
 const URI = process.env.MONGODB_URI || '';
 const PASSWORD = process.env.PANEL_PASSWORD || '';
-const workers = new Map(), states = new Map(), pending = new Map(), timers = new Map();
+const workers = new Map(), states = new Map(), pending = new Map(), timers = new Map(), removed = new Set();
 const collectionName = 'zero_md_mini_sessions';
 const pairRoot = path.join(root, 'runtime/pairing');
 const workerRoot = path.join(root, 'runtime/mini-workers');
@@ -65,6 +65,7 @@ function startWorker(number,files,restored=false) {
   child.stderr.on('data',chunk=>consume(chunk,true));
   child.once('exit',async(code,signal)=>{
     if(workers.get(number)===child)workers.delete(number);
+    if(removed.has(number)){removed.delete(number);states.set(number,'removed');return;}
     if(stopping)return;
     if(code===78){states.set(number,'logged_out');console.error('[MINI] +' + number + ' needs manual relinking.');return;}
     states.set(number,'restarting');
@@ -101,7 +102,8 @@ async function pair(number,method){
         const files=await persist(number,dir,{linkedAt:new Date()});
         p.status='connected';p.handed=true;clearTimeout(persistTimer);
         try{sock.end(new Error('Pairing handoff'));}catch{}
-        setTimeout(()=>{startWorker(number,files);fs.rmSync(dir,{recursive:true,force:true});pending.delete(id);},1800);
+        setTimeout(()=>{startWorker(number,files);fs.rmSync(dir,{recursive:true,force:true});},1800);
+        const cleanup=setTimeout(()=>pending.delete(id),60000);cleanup.unref?.();
       }catch(e){p.status='error';p.error='Could not save session: '+e.message;}
     }
     if(u.connection==='close'&&!p.handed&&p.status!=='connected'){p.status='closed';p.error=p.error||'WhatsApp connection closed. Try pairing again.';}
@@ -120,13 +122,13 @@ app.post('/api/pair',async(q,s)=>{
   if(number.length<8||number.length>15)return s.status(400).json({error:'Enter a valid WhatsApp number with country code.'});
   if(Array.from(pending.values()).some(p=>p.number===number))return s.status(409).json({error:'A pairing request for this number is already pending.'});
   if(!['code','qr'].includes(method))return s.status(400).json({error:'Select Pairing Code or QR.'});
-  if(pending.size>=5)return s.status(429).json({error:'Pending pairing limit reached.'});
+  if(Array.from(pending.values()).filter(p=>!['connected','closed','error'].includes(p.status)).length>=5)return s.status(429).json({error:'Pending pairing limit reached.'});
   if(workers.has(number))return s.status(409).json({error:'This number is already running.'});
   try{s.json({id:await pair(number,method)});}catch(e){s.status(500).json({error:e.message});}
 });
 app.get('/api/pair/:id',(q,s)=>{const p=pending.get(q.params.id);if(!p)return s.status(404).json({error:'Pairing request not found.'});s.json({id:p.id,number:p.number,method:p.method,status:p.status,qr:p.qr,code:p.code,error:p.error});});
 app.delete('/api/pair/:id',(q,s)=>{const p=pending.get(q.params.id);if(p){p.handed=true;try{p.sock.end(new Error('Cancelled'));}catch{}fs.rmSync(p.dir,{recursive:true,force:true});pending.delete(p.id);}s.json({ok:true});});
-app.delete('/api/sessions/:number',async(q,s)=>{const number=digits(q.params.number);try{const c=workers.get(number);if(c)c.kill('SIGTERM');workers.delete(number);const t=timers.get(number);if(t)clearTimeout(t);timers.delete(number);await db().deleteOne({number});states.set(number,'removed');s.json({ok:true});}catch(e){s.status(500).json({error:e.message});}});
+app.delete('/api/sessions/:number',async(q,s)=>{const number=digits(q.params.number);try{removed.add(number);const c=workers.get(number);if(c)c.kill('SIGTERM');workers.delete(number);const t=timers.get(number);if(t)clearTimeout(t);timers.delete(number);await db().deleteOne({number});states.set(number,'removed');s.json({ok:true});}catch(e){s.status(500).json({error:e.message});}});
 const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#07111f"><title>ZERO MD MINI</title><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script><style>
 :root{color-scheme:dark;--bg:#07111f;--panel:#0d1b2b;--line:#20364b;--cyan:#38e3d1;--muted:#91a5b9;--white:#edf7ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% -10%,#12405a,transparent 42%),var(--bg);font:15px system-ui;color:var(--white);min-height:100vh}.wrap{max-width:1020px;margin:auto;padding:26px 18px 55px}.top{display:flex;justify-content:space-between;align-items:center}.brand{display:flex;gap:12px;align-items:center}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,var(--cyan),#2477ff);display:grid;place-items:center;color:#041321;font-weight:900;font-size:22px}.brand h1{font-size:20px;margin:0;letter-spacing:2px}.brand small{display:block;color:var(--muted);margin-top:4px}.pill,.tag{border:1px solid #2b5364;border-radius:30px;padding:7px 11px;color:var(--cyan);font-size:11px}.hero{margin:32px 0 22px;display:grid;grid-template-columns:1.1fr .9fr;gap:22px;align-items:center}.hero h2{font-size:clamp(30px,5vw,48px);line-height:1.05;margin:0}.hero h2 span{color:var(--cyan)}.hero p{color:var(--muted);line-height:1.7}.menu{width:100%;border:1px solid #31556b;border-radius:18px;box-shadow:0 18px 60px #0008}.panel{background:linear-gradient(145deg,#102237,#0a1727);border:1px solid var(--line);border-radius:18px;padding:21px;box-shadow:0 18px 60px #0003}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.head{display:flex;justify-content:space-between;align-items:center}.field{width:100%;border:1px solid #29445a;background:#071523;color:white;border-radius:11px;padding:13px;margin:10px 0 14px;font:inherit}.btn{border:0;border-radius:11px;padding:13px 16px;font-weight:800;cursor:pointer;background:linear-gradient(100deg,var(--cyan),#4aa6ff);color:#031522;width:100%}.btn.alt{background:#142b40;border:1px solid #31516a;color:white}.status{margin-top:13px;padding:12px;border-radius:10px;background:#071523;color:var(--muted);min-height:42px;word-break:break-word}.code{font-size:25px;font-weight:900;letter-spacing:4px;color:var(--cyan);text-align:center;padding:12px}.qr{background:#fff;border-radius:12px;padding:12px;display:grid;place-items:center;margin-top:12px;min-height:210px}.sessions{margin-top:18px}.session{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid #20364b;gap:12px}.session small{display:block;color:var(--muted)}.remove{background:transparent;color:#ff9aaa;border:1px solid #633849;border-radius:8px;padding:7px}.muted{color:var(--muted)}.hidden{display:none!important}.login{max-width:430px;margin:40px auto}footer{text-align:center;color:#657e94;font-size:12px;margin-top:28px}@media(max-width:720px){.hero,.grid{grid-template-columns:1fr}.wrap{padding-top:18px}.menu{max-height:240px;object-fit:cover;object-position:top}}
 </style></head><body><main class="wrap"><header class="top"><div class="brand"><div class="logo">Z</div><div><h1>ZERO MD MINI</h1><small>WHATSAPP MULTI-SESSION</small></div></div><span class="pill">V2 ENGINE · HEROKU</span></header><section class="hero"><div><h2>One panel.<br><span>Multiple bots.</span></h2><p>Connect WhatsApp with a secure pairing code or QR scan. Sessions are encrypted in MongoDB and restored automatically after Heroku restarts.</p><span class="pill">PAIR CODE + QR PAIRING</span></div><img class="menu" src="/menu-image.jpg" alt="ZERO MD menu"></section>
