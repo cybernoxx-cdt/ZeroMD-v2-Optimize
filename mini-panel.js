@@ -87,6 +87,7 @@ async function pair(number,method){
   state.keys.set=async data=>{await originalSet(data);scheduleSave();};
   const sock=makeWASocket({auth:state,logger,browser:Browsers.ubuntu('Chrome'),printQRInTerminal:false,syncFullHistory:false,markOnlineOnConnect:false});
   const p={id,number,method,status:'waiting',qr:'',code:'',error:'',sock,dir,handed:false};pending.set(id,p);
+  const expirePair=()=>{const t=setTimeout(()=>pending.delete(id),60000);t.unref?.();};
   sock.ev.on('creds.update',async()=>{try{await auth.saveCreds();await persist(number,dir);}catch(e){p.error='MongoDB save failed: '+e.message;}});
   sock.ev.on('connection.update',async u=>{
     if(p.handed)return;
@@ -104,11 +105,11 @@ async function pair(number,method){
         try{sock.end(new Error('Pairing handoff'));}catch{}
         setTimeout(()=>{startWorker(number,files);fs.rmSync(dir,{recursive:true,force:true});},1800);
         const cleanup=setTimeout(()=>pending.delete(id),60000);cleanup.unref?.();
-      }catch(e){p.status='error';p.error='Could not save session: '+e.message;}
+      }catch(e){p.status='error';p.error='Could not save session: '+e.message;expirePair();}
     }
-    if(u.connection==='close'&&!p.handed&&p.status!=='connected'){p.status='closed';p.error=p.error||'WhatsApp connection closed. Try pairing again.';}
+    if(u.connection==='close'&&!p.handed&&p.status!=='connected'){p.status='closed';p.error=p.error||'WhatsApp connection closed. Try pairing again.';expirePair();}
   });
-  if(method==='code')setTimeout(async()=>{if(p.handed||p.status==='closed')return;try{p.code=await sock.requestPairingCode(number);p.status='show_code';}catch(e){p.status='error';p.error=e.message;}},1800);
+  if(method==='code')setTimeout(async()=>{if(p.handed||p.status==='closed')return;try{p.code=await sock.requestPairingCode(number);p.status='show_code';}catch(e){p.status='error';p.error=e.message;expirePair();}},1800);
   return id;
 }
 app.disable('x-powered-by');app.use(express.json({limit:'64kb'}));
